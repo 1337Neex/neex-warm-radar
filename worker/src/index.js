@@ -93,6 +93,8 @@ const CLOSED_RE = /(?:(?:ваканси[яи]|заказ|проект|задач
 function isOpenOrder(o) {
   const txt = `${o.title || ''} ${o.text || ''}`;
   if (CLOSED_RE.test(txt)) return false;
+  if (/@bigboss1ik/i.test(txt)) return false;
+  if (/➖{4,}/.test(o.text || '') && String(o.text || '').split(/➖{4,}/)[0].trim().length < 120) return false;
   if (o.date) {
     const ts = Date.parse(o.date);
     if (Number.isFinite(ts) && Date.now() - ts > 7 * 86400 * 1000) return false;

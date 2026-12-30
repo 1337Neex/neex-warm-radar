@@ -75,6 +75,10 @@ CLOSED_RE = re.compile(
 
 STRIKE_CLOSED_RE = re.compile(r'<(?:s|del)\b[^>]*>[^<]*(?:@[A-Za-z0-9_]+|t\.me/|http|ваканси|заказ|ищу|требуется)[^<]*</(?:s|del)>', re.I)
 
+# Known spam/funnel-bait accounts & bait-post signatures (short 1-liner + "➖➖➖➖" + "Контакты: @...")
+SPAM_HANDLES = {'bigboss1ik'}
+BAIT_DIVIDER_RE = re.compile(r'➖{4,}')
+
 BUYER_HINT_RE = re.compile(
     r'(?:нуж(?:ен|на|ны|но)|необходимо|требу(?:ется|ются)|ищу|ищем|задача|проект|заказ|'
     r'сделать|создать|разработать|доработать|переделать|сверстать|настроить|редизайн|бюджет|оплата|сроки|тз\b|вакансия)',
@@ -201,10 +205,27 @@ def is_too_old(dt_str: str) -> bool:
     except Exception:
         return False
 
+def is_bait_post(text: str) -> bool:
+    low = text.lower()
+    if any(f'@{h}' in low for h in SPAM_HANDLES):
+        return True
+    # Classic TG funnel bait: ultra-short 1-liner + emoji divider "➖➖➖➖" + "Контакты: @..."
+    body = re.sub(r'➖+.*$', '', text, flags=re.S)
+    body = re.sub(r'контакты?\s*:.*$', '', body, flags=re.I | re.S)
+    body = re.sub(r'#[\wа-яА-ЯёЁ]+', '', body).strip()
+    if BAIT_DIVIDER_RE.search(text) and len(body) < 120:
+        return True
+    # Generic empty 1-liner without details, stack, or budget
+    if len(body) < 65 and not re.search(r'\d{4,}|₽|руб|\$', body, re.I):
+        return True
+    return False
+
 def qualifies(text: str, raw_html: str = '', dt_str: str = '') -> bool:
     if not text or len(text) < 25:
         return False
     if is_too_old(dt_str):
+        return False
+    if is_bait_post(text):
         return False
     if CLOSED_RE.search(text):
         return False
