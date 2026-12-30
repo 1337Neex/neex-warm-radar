@@ -8,12 +8,36 @@ const DEFAULT_PROFILE = {
   awaiting: null, // 'name' | 'demo' | 'note' | null
 };
 
+const DEFAULT_AUTO_STATE = {
+  active: false,
+  chatId: '1900212334',
+  startedAt: 0,
+  untilTs: 0,
+  hours: 0,
+  dailyLimit: 20,
+  sentToday: 0,
+  sentTodayDate: '',
+  sessionSent: 0,
+  sessionSkipped: 0,
+  lastHeartbeat: 0,
+  lastStatus: 'Остановлен',
+  recent: [],
+};
+
 const NICHE_BUTTONS = {
   '🌐 Сайты': 'site',
   '🤖 Боты / TMA': 'bot',
   '⚡️ ИИ / Парсеры': 'ai',
   '🎨 Веб-дизайн': 'design',
   '🔥 Все свежие': 'all',
+};
+
+const NICHE_COMMANDS = {
+  '/fresh': 'all',
+  '/sites': 'site',
+  '/bots': 'bot',
+  '/ai': 'ai',
+  '/design': 'design',
 };
 
 const NICHE_NAMES = {
@@ -29,12 +53,19 @@ const MAIN_KEYBOARD = {
   keyboard: [
     [{ text: '🌐 Сайты' }, { text: '🤖 Боты / TMA' }],
     [{ text: '⚡️ ИИ / Парсеры' }, { text: '🎨 Веб-дизайн' }],
-    [{ text: '🔥 Все свежие' }, { text: '👤 Профиль' }],
+    [{ text: '🔥 Все свежие' }, { text: '🚀 Автоотклик' }],
+    [{ text: '👤 Профиль' }],
   ],
   resize_keyboard: true,
   is_persistent: true,
-  input_field_placeholder: 'Выбери нишу или профиль…',
+  input_field_placeholder: 'Выбери нишу, автоотклик или команду /…',
 };
+
+function todayBarnaul() {
+  // UTC+7
+  const d = new Date(Date.now() + 7 * 3600 * 1000);
+  return d.toISOString().slice(0, 10);
+}
 
 function esc(s) {
   return String(s || '')
@@ -54,6 +85,20 @@ function fmtAge(iso) {
   if (hrs < 24) return `${hrs} ч`;
   const days = Math.floor(hrs / 24);
   return `${days} дн`;
+}
+
+function fmtRemaining(ms) {
+  const sec = Math.max(0, Math.floor(ms / 1000));
+  const h = Math.floor(sec / 3600);
+  const m = Math.floor((sec % 3600) / 60);
+  if (h > 0) return `${h} ч ${m} мин`;
+  return `${m} мин`;
+}
+
+function fmtTimeBna(ts) {
+  if (!ts) return '—';
+  const d = new Date(ts + 7 * 3600 * 1000);
+  return d.toISOString().slice(11, 16);
 }
 
 async function tg(token, method, body) {
@@ -79,6 +124,25 @@ async function saveProfile(env, chatId, profile) {
   await env.RADAR_KV.put(`profile:${chatId}`, JSON.stringify(profile));
 }
 
+async function loadAutoState(env) {
+  const raw = await env.RADAR_KV.get('auto:state', 'json');
+  const st = {
+    ...DEFAULT_AUTO_STATE,
+    ...(raw || {}),
+    recent: Array.isArray(raw?.recent) ? raw.recent : [],
+  };
+  const today = todayBarnaul();
+  if (st.sentTodayDate !== today) {
+    st.sentToday = 0;
+    st.sentTodayDate = today;
+  }
+  return st;
+}
+
+async function saveAutoState(env, state) {
+  await env.RADAR_KV.put('auto:state', JSON.stringify(state));
+}
+
 async function loadOrders(env, fresh = false) {
   const url = env.ORDERS_URL + (fresh ? `?t=${Date.now()}` : '');
   const r = await fetch(url, {
@@ -90,10 +154,12 @@ async function loadOrders(env, fresh = false) {
 
 const CLOSED_RE = /(?:(?:ваканси[яи]|заказ|проект|задач[аи]|позици[яи]|поиск|набор|заявк[аи]|тендер|подбор)\s*[:—–-]?\s*(?:уже\s+)?(?:закрыт[аоы]?|заверш[её]н[аоы]?|остановлен[аоы]?|приостановлен[аоы]?|снят[аоы]?|выполнен[аоы]?|отмен[её]н[аоы]?|не\s*актуальн[аоы]?)|(?:уже\s+|больше\s+)?не\s*актуальн[аоы]?|(?:исполнител[ья]|разработчик|дизайнер|специалист|кандидат|подрядчик|человек|мастер|фрилансер)\s+(?:уже\s+)?(?:найд[её]н[аоы]?|выбран[аоы]?|определ[её]н[аоы]?|взят[аоы]?)|уже\s+нашл[иа]\s+(?:исполнител|разработчик|дизайнер|специалист|человек|подрядчик)|отклик(?:и|ов)\s+(?:больше\s+)?(?:не\s+принимаются|закрыты|остановлены|завершены)|при[её]м\s+(?:заявок|откликов)\s+(?:закрыт|заверш[её]н|остановлен)|стоп[\s-]*(?:набор|отклики|заявки|поиск)|❌\s*(?:закрыт|ваканси|заказ|не\s*актуальн|стоп)|\b(?:closed|position\s+filled|no\s+longer\s+(?:open|accepting|relevant))\b)/i;
 
+const SPAM_JUNK_RE = /(?:@bigboss1ik|инфобуст|платн(?:ой|ая|ую)\s+подписк|инфографик[аиуе]?\b|помощник\s+дизайнера)/i;
+
 function isOpenOrder(o) {
   const txt = `${o.title || ''} ${o.text || ''}`;
   if (CLOSED_RE.test(txt)) return false;
-  if (/@bigboss1ik/i.test(txt)) return false;
+  if (SPAM_JUNK_RE.test(txt)) return false;
   if (/➖{4,}/.test(o.text || '') && String(o.text || '').split(/➖{4,}/)[0].trim().length < 120) return false;
   if (o.date) {
     const ts = Date.parse(o.date);
@@ -121,7 +187,27 @@ function filterOrders(orders, niche, mode) {
   return list;
 }
 
-function formatOrdersPage(feed, niche, mode, page) {
+function buildQuickDmText(profile, order) {
+  const first = (profile.name || 'Вячеслав').split(/[·\s]/)[0].trim();
+  const niche = order.niche || 'dev';
+  const intro = {
+    site: 'делаю сайты и лендинги под ключ (адаптив под телефон и ПК, быстрая загрузка).',
+    bot: 'разрабатываю Telegram-ботов и Mini Apps под ключ (Python, API, админки, оплаты).',
+    ai: 'делаю парсеры, скрипты и ИИ-автоматизации под ключ.',
+    design: 'делаю дизайн и сразу собираю рабочую вёрстку под телефон и ПК.',
+  }[niche] || 'занимаюсь разработкой сайтов и Telegram-ботов под ключ.';
+  const parts = [
+    `Здравствуйте! Увидел ваш запрос («${String(order.title || '').slice(0, 65)}»).`,
+    `Я ${first}, ${intro}`,
+  ];
+  if (profile.demo && (niche === 'site' || niche === 'design' || niche === 'dev')) {
+    parts.push(`Пример живого сайта: ${profile.demo}`);
+  }
+  parts.push('Задача ещё актуальна? Можем коротко обсудить детали и сроки здесь в чате.');
+  return parts.join('\n\n');
+}
+
+function formatOrdersPage(feed, niche, mode, page, profile) {
   const all = filterOrders(feed.orders || [], niche, mode);
   const pageSize = 5;
   const totalPages = Math.max(1, Math.ceil(all.length / pageSize));
@@ -148,9 +234,14 @@ function formatOrdersPage(feed, niche, mode, page) {
     const age = fmtAge(o.date);
     const meta = [esc(o.source), o.budget ? `<b>${esc(o.budget)}</b>` : '', age].filter(Boolean).join(' · ');
     let snippet = String(o.text || '').replace(/\s+/g, ' ').trim();
-    if (snippet.length > 170) snippet = snippet.slice(0, 167).trim() + '…';
-    const contact = o.contacts && o.contacts.length ? ` · ${esc(o.contacts[0])}` : '';
-    return `<b>${num}. ${esc(o.title)}</b>\n<code>${meta}</code>\n${esc(snippet)}\n👉 <a href="${esc(o.url)}">Открыть заказ</a>${contact}`;
+    if (snippet.length > 165) snippet = snippet.slice(0, 162).trim() + '…';
+    let contactPart = '';
+    if (o.contacts && o.contacts.length) {
+      const handle = String(o.contacts[0]).replace(/^@/, '');
+      const dmUrl = `https://t.me/${encodeURIComponent(handle)}?text=${encodeURIComponent(buildQuickDmText(profile, o))}`;
+      contactPart = ` · <a href="${esc(dmUrl)}">✉️ Написать @${esc(handle)}</a>`;
+    }
+    return `<b>${num}. ${esc(o.title)}</b>\n<code>${meta}</code>\n${esc(snippet)}\n👉 <a href="${esc(o.url)}">Открыть заказ</a>${contactPart}`;
   });
 
   const navRow = [];
@@ -176,14 +267,104 @@ function formatOrdersPage(feed, niche, mode, page) {
   };
 }
 
+function formatAutoPanel(state, profile) {
+  const now = Date.now();
+  const isRunning = state.active && state.untilTs > now;
+  const hbAgeSec = state.lastHeartbeat ? Math.floor((now - state.lastHeartbeat) / 1000) : 999999;
+  const daemonOnline = hbAgeSec <= 90;
+
+  const nichesLabel = (profile.niches || [])
+    .filter((k) => NICHE_NAMES[k])
+    .map((k) => NICHE_NAMES[k])
+    .join(', ') || 'не выбраны';
+
+  const statusLine = isRunning
+    ? `🟢 <b>Работает</b> · осталось <b>${fmtRemaining(state.untilTs - now)}</b> (до ${fmtTimeBna(state.untilTs)})`
+    : `⏸ <b>Остановлен</b>`;
+
+  const daemonLine = daemonOnline
+    ? `🟢 Mac-демон онлайн (${hbAgeSec} сек назад)`
+    : `🔴 Mac-демон не в сети (включи автоотклик на Маке)`;
+
+  const lines = [
+    '<b>🚀 Автоотклик · NEEX Radar</b>',
+    '',
+    `<b>Статус:</b> ${statusLine}`,
+    `<b>Связь:</b> ${daemonLine}`,
+    `<b>Лимит за сутки:</b> <b>${state.sentToday} / ${state.dailyLimit}</b> откликов`,
+    `<b>Активные ниши:</b> ${esc(nichesLabel)}`,
+  ];
+
+  if (isRunning) {
+    lines.push(`<b>За эту сессию:</b> отправлено ${state.sessionSent}`);
+  } else if (state.lastStatus && state.lastStatus !== 'Остановлен') {
+    lines.push(`<b>Последний статус:</b> ${esc(state.lastStatus)}`);
+  }
+
+  lines.push(
+    '',
+    '<i>Защита: пропуск платных ЛС (Stars), паузы 1.5–3.5 мин, разные тексты, автостоп при FloodWait. По окончании придёт отчёт.</i>',
+    '',
+    isRunning ? 'Управление текущей сессией:' : 'Выбери, на сколько часов запустить автоотклик:',
+  );
+
+  const inline_keyboard = isRunning
+    ? [
+        [
+          { text: '🛑 Остановить', callback_data: 'auto:stop' },
+          { text: '➕ Ещё +2 ч', callback_data: 'auto:ext:2' },
+        ],
+        [
+          { text: '📋 Лог отправок', callback_data: 'auto:log' },
+          { text: '🔄 Обновить', callback_data: 'auto:ref' },
+        ],
+      ]
+    : [
+        [
+          { text: '⏱ 2 часа', callback_data: 'auto:start:2' },
+          { text: '⏱ 4 часа', callback_data: 'auto:start:4' },
+        ],
+        [
+          { text: '⏱ 8 часов', callback_data: 'auto:start:8' },
+          { text: '⏱ 12 часов', callback_data: 'auto:start:12' },
+        ],
+        [
+          { text: '📋 Лог отправок', callback_data: 'auto:log' },
+          { text: '🔄 Обновить', callback_data: 'auto:ref' },
+        ],
+      ];
+
+  return { text: lines.join('\n'), keyboard: { inline_keyboard } };
+}
+
+function formatAutoLog(state) {
+  const recent = (state.recent || []).slice(0, 12);
+  if (!recent.length) {
+    return {
+      text: '<b>📋 Лог автооткликов</b>\n\nПока ни одного автоотклика не отправлено.',
+      keyboard: { inline_keyboard: [[{ text: '⬅️ Назад к автоотклику', callback_data: 'auto:ref' }]] },
+    };
+  }
+  const rows = recent.map((item, i) => {
+    const t = fmtTimeBna(item.ts);
+    const link = item.url ? `<a href="${esc(item.url)}">${esc(item.title || 'Заказ')}</a>` : esc(item.title || 'Заказ');
+    return `${i + 1}. <code>${t}</code> · <b>@${esc(String(item.handle || '').replace(/^@/, ''))}</b>\n   ${link}`;
+  });
+  return {
+    text: `<b>📋 Последние автоотклики (${state.sentToday}/${state.dailyLimit} сегодня):</b>\n\n${rows.join('\n\n')}`,
+    keyboard: { inline_keyboard: [[{ text: '⬅️ Назад к автоотклику', callback_data: 'auto:ref' }]] },
+  };
+}
+
 function formatProfileMessage(profile, feed) {
   const counts = { site: 0, bot: 0, ai: 0, design: 0 };
-  for (const o of feed.orders || []) {
+  for (const o of (feed.orders || []).filter(isOpenOrder)) {
     const tags = Array.isArray(o.tags) && o.tags.length ? o.tags : [o.niche || 'dev'];
     for (const k of Object.keys(counts)) {
       if (tags.includes(k)) counts[k]++;
     }
   }
+  const totalOpen = (feed.orders || []).filter(isOpenOrder).length;
   const has = (k) => profile.niches.includes(k);
   const text = [
     '<b>👤 Твой профиль · NEEX Radar</b>',
@@ -193,11 +374,11 @@ function formatProfileMessage(profile, feed) {
     `<b>Подпись в отклик:</b> ${esc(profile.note)}`,
     `<b>Авто-уведомления:</b> ${profile.alerts ? 'Вкл 🔔' : 'Пауза 🔕'}`,
     '',
-    `<b>Сейчас в ленте (${(feed.orders || []).length}):</b>`,
+    `<b>Сейчас в ленте (${totalOpen}):</b>`,
     `• Сайты: ${counts.site}  |  Боты / TMA: ${counts.bot}`,
     `• ИИ / Парсеры: ${counts.ai}  |  Веб-дизайн: ${counts.design}`,
     '',
-    'Нажимай кнопки ниже, чтобы настроить ниши и профиль:',
+    'Нажимай кнопки ниже, чтобы настроить ниши и профиль (они же используются для автоотклика):',
   ].join('\n');
 
   const keyboard = {
@@ -244,6 +425,22 @@ function buildTemplate(profile, niche) {
   return `<b>✍️ Шаблон отклика (${esc(NICHE_NAMES[niche] || 'Общий')}):</b>\n<i>Нажми на текст ниже, чтобы скопировать</i>\n\n<code>${esc(lines.join('\n'))}</code>`;
 }
 
+function formatHelp() {
+  return [
+    '<b>Команды NEEX Radar:</b>',
+    '',
+    '/start — открыть панель кнопок',
+    '/fresh — все свежие заказы',
+    '/bots — Telegram-боты и Mini Apps',
+    '/sites — сайты и лендинги',
+    '/ai — ИИ, парсеры и скрипты',
+    '/design — веб-дизайн',
+    '/auto — запуск, таймер и лог автоотклика',
+    '/profile — профиль, ссылка на демо и ниши',
+    '/help — этот список команд',
+  ].join('\n');
+}
+
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
@@ -264,6 +461,106 @@ export default {
         result[id] = await loadProfile(env, id);
       }
       return Response.json(result);
+    }
+
+    // Mac Telethon daemon: poll auto-reply state + profiles
+    if (request.method === 'GET' && url.pathname === '/auto-state') {
+      const secret = request.headers.get('X-Radar-Secret') || url.searchParams.get('secret');
+      if (secret !== env.WEBHOOK_SECRET) {
+        return new Response('Unauthorized', { status: 401 });
+      }
+      const state = await loadAutoState(env);
+      const profile = await loadProfile(env, state.chatId || '1900212334');
+      return Response.json({ state, profile, now: Date.now() });
+    }
+
+    // Mac Telethon daemon: report heartbeat / sent reply / finish / error
+    if (request.method === 'POST' && url.pathname === '/auto-event') {
+      const secret = request.headers.get('X-Radar-Secret') || url.searchParams.get('secret');
+      if (secret !== env.WEBHOOK_SECRET) {
+        return new Response('Unauthorized', { status: 401 });
+      }
+      const body = await request.json().catch(() => ({}));
+      const state = await loadAutoState(env);
+      const now = Date.now();
+      state.lastHeartbeat = now;
+
+      if (body.type === 'heartbeat') {
+        if (body.status) state.lastStatus = String(body.status).slice(0, 120);
+        await saveAutoState(env, state);
+        return Response.json({ ok: true, state });
+      }
+
+      if (body.type === 'sent') {
+        state.sentToday = (state.sentToday || 0) + 1;
+        state.sessionSent = (state.sessionSent || 0) + 1;
+        state.lastStatus = `Отправлен отклик @${String(body.handle || '').replace(/^@/, '')}`;
+        state.recent = [
+          {
+            ts: now,
+            handle: String(body.handle || '').replace(/^@/, ''),
+            title: String(body.title || '').slice(0, 90),
+            url: String(body.url || ''),
+            niche: String(body.niche || ''),
+          },
+          ...(state.recent || []),
+        ].slice(0, 25);
+        await saveAutoState(env, state);
+
+        if (body.notify !== false && state.chatId) {
+          const handle = String(body.handle || '').replace(/^@/, '');
+          const link = body.url ? `<a href="${esc(body.url)}">${esc(body.title || 'Открыть заказ')}</a>` : esc(body.title || '');
+          await tg(env.BOT_TOKEN, 'sendMessage', {
+            chat_id: state.chatId,
+            text: `✅ <b>Автоотклик #${state.sentToday}/${state.dailyLimit}</b> → @${esc(handle)}\n${link}`,
+            parse_mode: 'HTML',
+            disable_web_page_preview: true,
+            disable_notification: true,
+          });
+        }
+        return Response.json({ ok: true, state });
+      }
+
+      if (body.type === 'finish' || body.type === 'error') {
+        const wasActive = state.active;
+        const sentInSession = state.sessionSent || 0;
+        const hours = state.hours || 0;
+        const reason = String(body.reason || (body.type === 'error' ? 'Пауза по защите' : 'Время вышло'));
+        state.active = false;
+        state.untilTs = 0;
+        state.lastStatus = reason.slice(0, 120);
+        await saveAutoState(env, state);
+
+        if (wasActive && state.chatId) {
+          const sessionList = (state.recent || []).slice(0, Math.min(sentInSession, 10)).map((it, i) => {
+            const link = it.url ? `<a href="${esc(it.url)}">${esc(it.title || 'Заказ')}</a>` : esc(it.title || '');
+            return `${i + 1}. @${esc(it.handle)} — ${link}`;
+          });
+          const header = body.type === 'error'
+            ? `⚠️ <b>Автоотклик поставлен на паузу</b>`
+            : `🏁 <b>Автоотклик завершён (${hours} ч)</b>`;
+          const summary = [
+            header,
+            `Причина: ${esc(reason)}`,
+            `За сессию отправлено: <b>${sentInSession}</b> (всего за сутки: ${state.sentToday}/${state.dailyLimit})`,
+          ];
+          if (sessionList.length) {
+            summary.push('', '<b>Кому написали:</b>', ...sessionList);
+          } else {
+            summary.push('', 'Подходящих свежих заказов с прямым @контактом за это время не попалось.');
+          }
+          await tg(env.BOT_TOKEN, 'sendMessage', {
+            chat_id: state.chatId,
+            text: summary.join('\n'),
+            parse_mode: 'HTML',
+            disable_web_page_preview: true,
+            reply_markup: MAIN_KEYBOARD,
+          });
+        }
+        return Response.json({ ok: true, state });
+      }
+
+      return Response.json({ ok: true, state });
     }
 
     // Telegram Webhook
@@ -294,8 +591,8 @@ export default {
         try {
           if (data.startsWith('ord:') || data.startsWith('ref:')) {
             const [kind, niche, mode, pageStr] = data.split(':');
-            const feed = await loadOrders(env, kind === 'ref');
-            const view = formatOrdersPage(feed, niche, mode, Number(pageStr) || 0);
+            const [feed, profile] = await Promise.all([loadOrders(env, kind === 'ref'), loadProfile(env, chatId)]);
+            const view = formatOrdersPage(feed, niche, mode, Number(pageStr) || 0, profile);
             await tg(token, 'editMessageText', {
               chat_id: chatId,
               message_id: msgId,
@@ -319,6 +616,97 @@ export default {
               reply_markup: MAIN_KEYBOARD,
             });
             await tg(token, 'answerCallbackQuery', { callback_query_id: cq.id });
+          } else if (data.startsWith('auto:')) {
+            const parts = data.split(':');
+            const action = parts[1];
+            const [state, profile] = await Promise.all([loadAutoState(env), loadProfile(env, chatId)]);
+            const now = Date.now();
+
+            if (action === 'start') {
+              const hours = Math.max(1, Math.min(24, Number(parts[2]) || 4));
+              if (state.sentToday >= state.dailyLimit) {
+                await tg(token, 'answerCallbackQuery', {
+                  callback_query_id: cq.id,
+                  text: `Дневной лимит ${state.dailyLimit}/${state.dailyLimit} уже исчерпан`,
+                  show_alert: true,
+                });
+                return new Response('OK');
+              }
+              state.active = true;
+              state.chatId = chatId;
+              state.startedAt = now;
+              state.untilTs = now + hours * 3600 * 1000;
+              state.hours = hours;
+              state.sessionSent = 0;
+              state.sessionSkipped = 0;
+              state.lastStatus = `Запущен на ${hours} ч`;
+              await saveAutoState(env, state);
+              const view = formatAutoPanel(state, profile);
+              await tg(token, 'editMessageText', {
+                chat_id: chatId,
+                message_id: msgId,
+                text: view.text,
+                parse_mode: 'HTML',
+                disable_web_page_preview: true,
+                reply_markup: view.keyboard,
+              });
+              await tg(token, 'answerCallbackQuery', { callback_query_id: cq.id, text: `Автоотклик запущен на ${hours} ч` });
+            } else if (action === 'ext') {
+              const addH = Math.max(1, Math.min(12, Number(parts[2]) || 2));
+              if (state.active) {
+                state.untilTs = Math.max(now, state.untilTs) + addH * 3600 * 1000;
+                state.hours = (state.hours || 0) + addH;
+                state.lastStatus = `Продлён на +${addH} ч`;
+                await saveAutoState(env, state);
+              }
+              const view = formatAutoPanel(state, profile);
+              await tg(token, 'editMessageText', {
+                chat_id: chatId,
+                message_id: msgId,
+                text: view.text,
+                parse_mode: 'HTML',
+                disable_web_page_preview: true,
+                reply_markup: view.keyboard,
+              });
+              await tg(token, 'answerCallbackQuery', { callback_query_id: cq.id, text: `Продлено на +${addH} ч` });
+            } else if (action === 'stop') {
+              state.active = false;
+              state.untilTs = 0;
+              state.lastStatus = 'Остановлен вручную';
+              await saveAutoState(env, state);
+              const view = formatAutoPanel(state, profile);
+              await tg(token, 'editMessageText', {
+                chat_id: chatId,
+                message_id: msgId,
+                text: view.text,
+                parse_mode: 'HTML',
+                disable_web_page_preview: true,
+                reply_markup: view.keyboard,
+              });
+              await tg(token, 'answerCallbackQuery', { callback_query_id: cq.id, text: 'Автоотклик остановлен' });
+            } else if (action === 'log') {
+              const view = formatAutoLog(state);
+              await tg(token, 'editMessageText', {
+                chat_id: chatId,
+                message_id: msgId,
+                text: view.text,
+                parse_mode: 'HTML',
+                disable_web_page_preview: true,
+                reply_markup: view.keyboard,
+              });
+              await tg(token, 'answerCallbackQuery', { callback_query_id: cq.id });
+            } else {
+              const view = formatAutoPanel(state, profile);
+              await tg(token, 'editMessageText', {
+                chat_id: chatId,
+                message_id: msgId,
+                text: view.text,
+                parse_mode: 'HTML',
+                disable_web_page_preview: true,
+                reply_markup: view.keyboard,
+              });
+              await tg(token, 'answerCallbackQuery', { callback_query_id: cq.id, text: 'Обновлено' });
+            }
           } else if (data.startsWith('tog:')) {
             const key = data.slice(4);
             const profile = await loadProfile(env, chatId);
@@ -366,11 +754,12 @@ export default {
         return new Response('OK');
       }
 
-      // 2. Handle text messages & Reply Keyboard taps
+      // 2. Handle text messages, commands & Reply Keyboard taps
       const msg = update.message;
       if (!msg || !msg.text) return new Response('OK');
       const chatId = String(msg.chat?.id || '');
       const text = msg.text.trim();
+      const cmd = text.split(/\s+/)[0].split('@')[0].toLowerCase();
 
       if (!allowed.has(chatId)) {
         await tg(token, 'sendMessage', { chat_id: chatId, text: 'Это личный бот-радар.' });
@@ -379,8 +768,8 @@ export default {
 
       const profile = await loadProfile(env, chatId);
 
-      // Handle awaiting profile edit input (unless user tapped a menu button or /start)
-      if (profile.awaiting && !text.startsWith('/') && !NICHE_BUTTONS[text] && text !== '👤 Профиль') {
+      // Handle awaiting profile edit input (unless user tapped a menu button or command)
+      if (profile.awaiting && !text.startsWith('/') && !NICHE_BUTTONS[text] && text !== '👤 Профиль' && text !== '🚀 Автоотклик') {
         const field = profile.awaiting;
         if (field === 'name') profile.name = text.slice(0, 80);
         if (field === 'demo') profile.demo = text.slice(0, 200);
@@ -409,13 +798,15 @@ export default {
         await saveProfile(env, chatId, profile);
       }
 
-      if (text === '/start' || text === '/menu') {
+      if (cmd === '/start' || cmd === '/menu') {
         await tg(token, 'sendMessage', {
           chat_id: chatId,
           text: (
             '<b>NEEX Radar готов.</b>\n\n'
-            + 'Используй кнопки под строкой ввода, чтобы сразу фильтровать бесплатные заказы по нишам '
-            + '(Сайты, Боты, ИИ, Дизайн) или настроить свой профиль.'
+            + 'Используй кнопки под строкой ввода или команды <code>/</code>:\n'
+            + '• /bots, /sites, /ai, /design, /fresh — заказы по нишам\n'
+            + '• /auto — запуск автоотклика на 2–12 часов (до 20/сутки)\n'
+            + '• /profile — профиль и ссылка на демо'
           ),
           parse_mode: 'HTML',
           reply_markup: MAIN_KEYBOARD,
@@ -423,7 +814,30 @@ export default {
         return new Response('OK');
       }
 
-      if (text === '👤 Профиль') {
+      if (cmd === '/help') {
+        await tg(token, 'sendMessage', {
+          chat_id: chatId,
+          text: formatHelp(),
+          parse_mode: 'HTML',
+          reply_markup: MAIN_KEYBOARD,
+        });
+        return new Response('OK');
+      }
+
+      if (text === '🚀 Автоотклик' || cmd === '/auto') {
+        const state = await loadAutoState(env);
+        const view = formatAutoPanel(state, profile);
+        await tg(token, 'sendMessage', {
+          chat_id: chatId,
+          text: view.text,
+          parse_mode: 'HTML',
+          disable_web_page_preview: true,
+          reply_markup: view.keyboard,
+        });
+        return new Response('OK');
+      }
+
+      if (text === '👤 Профиль' || cmd === '/profile') {
         const feed = await loadOrders(env, false);
         const view = formatProfileMessage(profile, feed);
         await tg(token, 'sendMessage', {
@@ -436,10 +850,10 @@ export default {
         return new Response('OK');
       }
 
-      if (NICHE_BUTTONS[text]) {
-        const niche = NICHE_BUTTONS[text];
+      const targetNiche = NICHE_BUTTONS[text] || NICHE_COMMANDS[cmd];
+      if (targetNiche) {
         const feed = await loadOrders(env, false);
-        const view = formatOrdersPage(feed, niche, 'a', 0);
+        const view = formatOrdersPage(feed, targetNiche, 'a', 0, profile);
         await tg(token, 'sendMessage', {
           chat_id: chatId,
           text: view.text,
@@ -453,7 +867,7 @@ export default {
       // Fallback: show keyboard
       await tg(token, 'sendMessage', {
         chat_id: chatId,
-        text: 'Выбери нишу или «👤 Профиль» на панели внизу 👇',
+        text: 'Выбери нишу, «🚀 Автоотклик» или команду через / 👇',
         reply_markup: MAIN_KEYBOARD,
       });
       return new Response('OK');
