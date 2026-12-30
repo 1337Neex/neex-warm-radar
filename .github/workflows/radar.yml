@@ -39,6 +39,8 @@ jobs:
           RADAR_CHANNELS: channels.txt
           RADAR_SEEN: state/seen.json
           RADAR_ORDERS_OUT: docs/orders.json
+          RADAR_PREFS_URL: ${{ secrets.RADAR_PREFS_URL }}
+          RADAR_WEBHOOK_SECRET: ${{ secrets.RADAR_WEBHOOK_SECRET }}
         run: |
           mkdir -p state docs
           INIT_N="${{ github.event.inputs.init_latest || '0' }}"

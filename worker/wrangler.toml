@@ -1,0 +1,11 @@
+name = "neex-warm-radar"
+main = "src/index.js"
+compatibility_date = "2026-12-01"
+
+[[kv_namespaces]]
+binding = "RADAR_KV"
+id = "e2d355f9b9fb44e5a24b2fa131293566"
+
+[vars]
+ORDERS_URL = "https://1337neex.github.io/neex-warm-radar/orders.json"
+ALLOWED_IDS = "1900212334,9182282461"

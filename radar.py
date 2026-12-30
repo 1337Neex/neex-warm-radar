@@ -308,6 +308,16 @@ def save_orders_feed(scanned_items: list[dict], channels: list[str]):
     ORDERS_OUT.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding='utf-8')
     print(f'Saved web panel feed: {ORDERS_OUT} ({len(merged)} orders)')
 
+MAIN_KEYBOARD = {
+    'keyboard': [
+        [{'text': '🌐 Сайты'}, {'text': '🤖 Боты / TMA'}],
+        [{'text': '⚡️ ИИ / Парсеры'}, {'text': '🎨 Веб-дизайн'}],
+        [{'text': '🔥 Все свежие'}, {'text': '👤 Профиль'}],
+    ],
+    'resize_keyboard': True,
+    'is_persistent': True,
+}
+
 def send_tg(token: str, chat_id: str, item: dict) -> bool:
     snippet = item['text']
     if len(snippet) > 620:
@@ -328,6 +338,7 @@ def send_tg(token: str, chat_id: str, item: dict) -> bool:
         'text': '\n'.join(lines),
         'parse_mode': 'HTML',
         'disable_web_page_preview': True,
+        'reply_markup': MAIN_KEYBOARD,
     }).encode('utf-8')
     req = urllib.request.Request(
         f'https://api.telegram.org/bot{token}/sendMessage',
@@ -342,58 +353,16 @@ def send_tg(token: str, chat_id: str, item: dict) -> bool:
         print(f'TG send error: {e}', file=sys.stderr)
         return False
 
-PANEL_URL = os.environ.get('RADAR_PANEL_URL', 'https://1337neex.github.io/neex-warm-radar/')
-
-def handle_start_commands(token: str, allowed_chats: set[str], seen: dict):
-    offset = int(seen.get('_tg_offset', 0))
-    url = f'https://api.telegram.org/bot{token}/getUpdates?timeout=0' + (f'&offset={offset}' if offset else '')
+def load_worker_prefs() -> dict:
+    prefs_url = os.environ.get('RADAR_PREFS_URL', '').strip()
+    secret = os.environ.get('RADAR_WEBHOOK_SECRET', '').strip()
+    if not prefs_url or not secret:
+        return {}
     try:
-        with urllib.request.urlopen(url, timeout=8) as r:
-            updates = json.loads(r.read().decode('utf-8')).get('result', [])
+        with urllib.request.urlopen(f'{prefs_url}?secret={secret}', timeout=8) as r:
+            return json.loads(r.read().decode('utf-8'))
     except Exception:
-        return
-    max_id = offset
-    replied = set()
-    for u in updates:
-        uid = int(u.get('update_id', 0))
-        if uid >= max_id:
-            max_id = uid + 1
-        msg = u.get('message') or {}
-        cid = str(msg.get('chat', {}).get('id', ''))
-        txt = (msg.get('text') or '').strip()
-        if not cid or cid in replied:
-            continue
-        if allowed_chats and cid not in allowed_chats:
-            continue
-        if txt.startswith('/start') or txt.startswith('/panel'):
-            payload = json.dumps({
-                'chat_id': cid,
-                'text': (
-                    '<b>NEEX Radar активен.</b>\n\n'
-                    'Свежие бесплатные заказы из 8 Telegram-каналов и 2 открытых бирж '
-                    'приходят сюда автоматически.\n\n'
-                    'Открой панель ниже, чтобы сортировать заказы по нишам (Сайты, Боты, ИИ, Дизайн) '
-                    'и копировать готовые отклики в 1 клик:'
-                ),
-                'parse_mode': 'HTML',
-                'reply_markup': {
-                    'inline_keyboard': [[
-                        {'text': 'Открыть панель заказов', 'web_app': {'url': PANEL_URL}}
-                    ]]
-                }
-            }).encode('utf-8')
-            req = urllib.request.Request(
-                f'https://api.telegram.org/bot{token}/sendMessage',
-                data=payload,
-                headers={'Content-Type': 'application/json'}
-            )
-            try:
-                urllib.request.urlopen(req, timeout=8).read()
-                replied.add(cid)
-            except Exception:
-                pass
-    if max_id > offset:
-        seen['_tg_offset'] = max_id
+        return {}
 
 def main():
     ap = argparse.ArgumentParser()
@@ -433,7 +402,7 @@ def main():
         sys.exit(1)
 
     chat_ids = [c.strip() for c in str(chat_id).split(',') if c.strip()]
-    handle_start_commands(token, set(chat_ids), seen)
+    prefs = load_worker_prefs()
 
     now_ts = int(time.time())
     to_send = fresh
@@ -444,13 +413,21 @@ def main():
 
     sent_cnt = 0
     for item in reversed(to_send):
+        item_tags = set(item.get('tags') or [item.get('niche', 'dev')])
         ok_any = False
         for cid in chat_ids:
+            u = prefs.get(cid)
+            if u:
+                if not u.get('alerts', True):
+                    continue
+                allowed_niches = set(u.get('niches') or [])
+                if allowed_niches and not (item_tags & allowed_niches):
+                    continue
             if send_tg(token, cid, item):
                 ok_any = True
                 time.sleep(0.3)
+        seen[item['id']] = now_ts
         if ok_any:
-            seen[item['id']] = now_ts
             sent_cnt += 1
 
     save_seen(seen)
