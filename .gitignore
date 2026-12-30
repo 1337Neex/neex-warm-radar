@@ -1,0 +1,6 @@
+.env
+env
+seen.json
+*.log
+__pycache__/
+.DS_Store

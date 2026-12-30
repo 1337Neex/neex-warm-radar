@@ -1,0 +1,55 @@
+name: Neex Warm Radar
+
+on:
+  schedule:
+    - cron: '*/10 * * * *'
+  workflow_dispatch:
+    inputs:
+      init_latest:
+        description: 'Send only N freshest matches on first run (0 = send all new)'
+        required: false
+        default: '0'
+
+concurrency:
+  group: neex-warm-radar
+  cancel-in-progress: false
+
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Restore seen state
+        uses: actions/cache/restore@v4
+        with:
+          path: state/seen.json
+          key: radar-seen-${{ github.run_id }}
+          restore-keys: |
+            radar-seen-
+
+      - name: Run radar
+        env:
+          BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
+          CHAT_ID: ${{ secrets.CHAT_ID }}
+          RADAR_CHANNELS: channels.txt
+          RADAR_SEEN: state/seen.json
+        run: |
+          mkdir -p state
+          INIT_N="${{ github.event.inputs.init_latest || '0' }}"
+          if [ ! -f state/seen.json ] && [ "$INIT_N" = "0" ]; then
+            INIT_N="5"
+          fi
+          if [ "$INIT_N" != "0" ]; then
+            python3 radar.py --init-latest "$INIT_N"
+          else
+            python3 radar.py
+          fi
+
+      - name: Save seen state
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: state/seen.json
+          key: radar-seen-${{ github.run_id }}
