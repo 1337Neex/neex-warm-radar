@@ -1,7 +1,7 @@
 const DEFAULT_PROFILE = {
   name: 'Вячеслав · NEEX',
   role: 'Сайты, Telegram-боты и ИИ-автоматизация',
-  demo: 'https://neex-motors-b1.silkygazelle64.chatgpt.site/',
+  demo: 'https://1337neex.github.io/neex-motors/',
   note: 'Могу быстро собрать первый экран или рабочий прототип, чтобы вы сразу увидели результат вживую.',
   niches: ['site', 'bot', 'ai', 'design', 'dev'],
   alerts: true,
