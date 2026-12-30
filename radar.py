@@ -342,6 +342,59 @@ def send_tg(token: str, chat_id: str, item: dict) -> bool:
         print(f'TG send error: {e}', file=sys.stderr)
         return False
 
+PANEL_URL = os.environ.get('RADAR_PANEL_URL', 'https://1337neex.github.io/neex-warm-radar/')
+
+def handle_start_commands(token: str, allowed_chats: set[str], seen: dict):
+    offset = int(seen.get('_tg_offset', 0))
+    url = f'https://api.telegram.org/bot{token}/getUpdates?timeout=0' + (f'&offset={offset}' if offset else '')
+    try:
+        with urllib.request.urlopen(url, timeout=8) as r:
+            updates = json.loads(r.read().decode('utf-8')).get('result', [])
+    except Exception:
+        return
+    max_id = offset
+    replied = set()
+    for u in updates:
+        uid = int(u.get('update_id', 0))
+        if uid >= max_id:
+            max_id = uid + 1
+        msg = u.get('message') or {}
+        cid = str(msg.get('chat', {}).get('id', ''))
+        txt = (msg.get('text') or '').strip()
+        if not cid or cid in replied:
+            continue
+        if allowed_chats and cid not in allowed_chats:
+            continue
+        if txt.startswith('/start') or txt.startswith('/panel'):
+            payload = json.dumps({
+                'chat_id': cid,
+                'text': (
+                    '<b>NEEX Radar активен.</b>\n\n'
+                    'Свежие бесплатные заказы из 8 Telegram-каналов и 2 открытых бирж '
+                    'приходят сюда автоматически.\n\n'
+                    'Открой панель ниже, чтобы сортировать заказы по нишам (Сайты, Боты, ИИ, Дизайн) '
+                    'и копировать готовые отклики в 1 клик:'
+                ),
+                'parse_mode': 'HTML',
+                'reply_markup': {
+                    'inline_keyboard': [[
+                        {'text': 'Открыть панель заказов', 'web_app': {'url': PANEL_URL}}
+                    ]]
+                }
+            }).encode('utf-8')
+            req = urllib.request.Request(
+                f'https://api.telegram.org/bot{token}/sendMessage',
+                data=payload,
+                headers={'Content-Type': 'application/json'}
+            )
+            try:
+                urllib.request.urlopen(req, timeout=8).read()
+                replied.add(cid)
+            except Exception:
+                pass
+    if max_id > offset:
+        seen['_tg_offset'] = max_id
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--dry-run', action='store_true')
@@ -379,6 +432,9 @@ def main():
         print('Missing BOT_TOKEN or CHAT_ID', file=sys.stderr)
         sys.exit(1)
 
+    chat_ids = [c.strip() for c in str(chat_id).split(',') if c.strip()]
+    handle_start_commands(token, set(chat_ids), seen)
+
     now_ts = int(time.time())
     to_send = fresh
     if args.init_latest > 0:
@@ -388,13 +444,17 @@ def main():
 
     sent_cnt = 0
     for item in reversed(to_send):
-        if send_tg(token, chat_id, item):
+        ok_any = False
+        for cid in chat_ids:
+            if send_tg(token, cid, item):
+                ok_any = True
+                time.sleep(0.3)
+        if ok_any:
             seen[item['id']] = now_ts
             sent_cnt += 1
-            time.sleep(0.4)
 
     save_seen(seen)
-    print(f'Sent {sent_cnt} alerts to Telegram (total seen={len(seen)})')
+    print(f'Sent {sent_cnt} alerts to {len(chat_ids)} chat(s) (total seen={len(seen)})')
 
 if __name__ == '__main__':
     main()
