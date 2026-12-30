@@ -1,17 +1,18 @@
 #!/usr/bin/env python3
 """
 Neex Warm Radar — бесплатный мониторинг свежих заказов из открытых Telegram-каналов
-(t.me/s/...) и открытых бесплатных бирж (CodeLance, WorkInk) с доставкой в Telegram.
+(t.me/s/...) и открытых бесплатных бирж (CodeLance, WorkInk) с доставкой в Telegram
+и генерацией JSON-ленты (docs/orders.json) для веб-панели.
 """
 import argparse
 import concurrent.futures
+import datetime
 import html
 import json
 import os
 import re
 import sys
 import time
-import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -19,6 +20,7 @@ CONFIG_DIR = Path.home() / '.config' / 'neex-warm-radar'
 ENV_FILE = CONFIG_DIR / 'env'
 SEEN_FILE = Path(os.environ.get('RADAR_SEEN', str(CONFIG_DIR / 'seen.json')))
 CHANNELS_FILE = Path(os.environ.get('RADAR_CHANNELS', str(CONFIG_DIR / 'channels.txt')))
+ORDERS_OUT = Path(os.environ.get('RADAR_ORDERS_OUT', str(Path(__file__).resolve().parent / 'docs' / 'orders.json')))
 
 DEFAULT_CHANNELS = [
     'zakaz_design',
@@ -61,6 +63,65 @@ BUYER_HINT_RE = re.compile(
     re.I
 )
 
+# Niche classification patterns
+NICHE_RULES = [
+    ('bot', re.compile(r'(?:телеграм|telegram|тг|чат)[\s-]*(?:мини[\s-]*)?(?:бот|mini[\s-]*app|мини[\s-]*прилож)|бот.{0,20}(?:telegram|телеграм|тг)|aiogram|telebot|grammy', re.I)),
+    ('site', re.compile(r'(?:сайт|лендинг|landing|редизайн|интернет[\s-]магазин|в[её]рстк|tilda|тильд|wordpress|webflow|frontend|фронтенд|react|next\.?js|html|css)', re.I)),
+    ('ai', re.compile(r'(?:ии[\s-]агент|ai[\s-]agent|нейросет|вайбкод|vibe[\s-]?cod|chatgpt|llm|автоматизац|парсер|парсинг|скрипт|n8n|make\.com)', re.I)),
+    ('design', re.compile(r'(?:веб[\s-]дизайн|web[\s-]?design|ui/ux|ux/ui|figma|фигм|дизайнер|макет\s+сайт|прототип)', re.I)),
+]
+
+NICHE_LABELS = {
+    'site': 'Сайты',
+    'bot': 'Боты / TMA',
+    'ai': 'ИИ / Парсеры',
+    'design': 'Веб-дизайн',
+    'dev': 'Разработка',
+}
+
+def classify_niche(text: str, source: str) -> tuple[str, list[str]]:
+    tags = []
+    if source == '@job_for_bots':
+        tags.append('bot')
+    for key, rx in NICHE_RULES:
+        if rx.search(text) and key not in tags:
+            tags.append(key)
+    if not tags:
+        tags.append('dev')
+    # Primary niche priority: bot if explicit bot channel or strong bot lead, else site, ai, design, dev
+    primary = tags[0]
+    return primary, tags
+
+def extract_budget(text: str) -> tuple[str, int]:
+    # Match e.g. "30 000 ₽", "50000 руб", "40к", "от 25 000 до 60 000", "$500"
+    m = re.search(r'(?:от\s+)?(\d{1,3}(?:[\s\u00a0]\d{3})+|\d{4,7})\s*(?:₽|руб\.?|р\b|RUB)', text, re.I)
+    if m:
+        num = int(re.sub(r'\D', '', m.group(1)))
+        if 500 <= num <= 50_000_000:
+            return f'{num:,} ₽'.replace(',', ' '), num
+    m2 = re.search(r'(?:бюджет|оплата|ставка|зп|вилка)[^\n]{0,25}?(\d{2,3})\s*[кk]\b', text, re.I)
+    if m2:
+        num = int(m2.group(1)) * 1000
+        return f'{num:,} ₽'.replace(',', ' '), num
+    m3 = re.search(r'\$\s*(\d{2,6})|(\d{2,6})\s*(?:\$|usd)', text, re.I)
+    if m3:
+        raw_n = int(m3.group(1) or m3.group(2))
+        if 20 <= raw_n <= 100_000:
+            return f'${raw_n:,}'.replace(',', ' '), raw_n * 95
+    return '', 0
+
+def extract_title(text: str) -> str:
+    for line in text.splitlines():
+        clean = re.sub(r'^[#\s🔥⚡️🌕🖥🕹💼💰🚀📌👉✅👋😊➖•—–-]+', '', line).strip()
+        # Skip pure hashtag lines
+        if not clean or re.fullmatch(r'(?:#[\wа-яА-ЯёЁ]+\s*)+', clean):
+            continue
+        clean = re.sub(r'\s+', ' ', clean)
+        if len(clean) >= 10:
+            return clean[:110] + ('…' if len(clean) > 110 else '')
+    flat = re.sub(r'\s+', ' ', text).strip()
+    return flat[:110] + ('…' if len(flat) > 110 else '')
+
 def load_env():
     env = {}
     if ENV_FILE.exists():
@@ -91,7 +152,6 @@ def load_seen() -> dict:
 
 def save_seen(seen: dict):
     SEEN_FILE.parent.mkdir(parents=True, exist_ok=True)
-    # Keep latest 4000 entries
     if len(seen) > 4000:
         items = sorted(seen.items(), key=lambda kv: kv[1], reverse=True)[:4000]
         seen = dict(items)
@@ -132,6 +192,16 @@ def extract_contacts(text: str, channel: str) -> list[str]:
                 found.append(m)
     return found[:3]
 
+def enrich_item(item: dict) -> dict:
+    niche, tags = classify_niche(item['text'], item['source'])
+    budget_text, budget_rub = extract_budget(item['text'])
+    item['niche'] = niche
+    item['tags'] = tags
+    item['title'] = extract_title(item['text'])
+    item['budget'] = budget_text
+    item['budgetRub'] = budget_rub
+    return item
+
 def parse_tg_channel(ch: str) -> list[dict]:
     out = []
     try:
@@ -143,7 +213,7 @@ def parse_tg_channel(ch: str) -> list[dict]:
         pm = re.search(r'data-post="([^"]+)"', blk)
         if not pm:
             continue
-        post_id = pm.group(1)  # e.g. zakaz_design/12345
+        post_id = pm.group(1)
         tm = re.search(r'class="tgme_widget_message_text[^"]*"[^>]*>(.*?)</div>', blk, re.S)
         if not tm:
             continue
@@ -153,14 +223,14 @@ def parse_tg_channel(ch: str) -> list[dict]:
         dm = re.search(r'<time[^>]+datetime="([^"]+)"', blk)
         dt = dm.group(1) if dm else ''
         contacts = extract_contacts(text, ch)
-        out.append({
+        out.append(enrich_item({
             'id': f'tg:{post_id}',
             'source': f'@{ch}',
             'url': f'https://t.me/{post_id}',
             'date': dt,
-            'text': text,
+            'text': text[:1600],
             'contacts': contacts,
-        })
+        }))
     return out
 
 def parse_codelance() -> list[dict]:
@@ -184,14 +254,14 @@ def parse_codelance() -> list[dict]:
             continue
         if price:
             full = f'{title} ({price})\n{desc}'.strip()
-        out.append({
+        out.append(enrich_item({
             'id': f'codelance:{oid}',
-            'source': 'CodeLance (бесплатно)',
+            'source': 'CodeLance',
             'url': f'https://www.codelance.ru{href}',
-            'date': '',
-            'text': full,
+            'date': datetime.datetime.now(datetime.timezone.utc).isoformat(),
+            'text': full[:1600],
             'contacts': [],
-        })
+        }))
     return out
 
 def parse_workink() -> list[dict]:
@@ -205,30 +275,53 @@ def parse_workink() -> list[dict]:
         text = strip_tags(chunk)
         if not qualifies(text):
             continue
-        out.append({
+        out.append(enrich_item({
             'id': f'workink:{oid}',
-            'source': 'WorkInk (бесплатно)',
+            'source': 'WorkInk',
             'url': f'https://workink.ru/make_offer.php?project_id={oid}',
-            'date': '',
-            'text': text,
+            'date': datetime.datetime.now(datetime.timezone.utc).isoformat(),
+            'text': text[:1600],
             'contacts': [],
-        })
+        }))
     return out
+
+def save_orders_feed(scanned_items: list[dict], channels: list[str]):
+    existing = {}
+    if ORDERS_OUT.exists():
+        try:
+            old = json.loads(ORDERS_OUT.read_text(encoding='utf-8'))
+            for o in old.get('orders', []):
+                if o.get('id'):
+                    existing[o['id']] = o
+        except Exception:
+            pass
+    for item in scanned_items:
+        existing[item['id']] = item
+    merged = sorted(existing.values(), key=lambda x: x.get('date') or '', reverse=True)[:250]
+    payload = {
+        'updatedAt': datetime.datetime.now(datetime.timezone.utc).isoformat(),
+        'sources': [f'@{c}' for c in channels] + ['CodeLance', 'WorkInk'],
+        'total': len(merged),
+        'orders': merged,
+    }
+    ORDERS_OUT.parent.mkdir(parents=True, exist_ok=True)
+    ORDERS_OUT.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding='utf-8')
+    print(f'Saved web panel feed: {ORDERS_OUT} ({len(merged)} orders)')
 
 def send_tg(token: str, chat_id: str, item: dict) -> bool:
     snippet = item['text']
-    if len(snippet) > 650:
-        snippet = snippet[:647].rstrip() + '…'
-    lines = [
-        f"🔥 <b>Новый бесплатный заказ</b> · <code>{html.escape(item['source'])}</code>",
-        '',
-        html.escape(snippet),
-    ]
+    if len(snippet) > 620:
+        snippet = snippet[:617].rstrip() + '…'
+    niche_lbl = NICHE_LABELS.get(item.get('niche', 'dev'), 'Заказ')
+    head = f"<b>[{html.escape(niche_lbl)}]</b> · <code>{html.escape(item['source'])}</code>"
+    if item.get('budget'):
+        head += f" · <b>{html.escape(item['budget'])}</b>"
+    lines = [head, '', html.escape(snippet)]
     if item['contacts']:
         lines.append('')
-        lines.append('👤 Контакт: ' + ' '.join(html.escape(c) for c in item['contacts']))
+        lines.append('Контакт: ' + ' '.join(html.escape(c) for c in item['contacts']))
     lines.append('')
-    lines.append(f"🔗 <a href=\"{html.escape(item['url'])}\">Открыть заказ</a>")
+    lines.append(f"<a href=\"{html.escape(item['url'])}\">Открыть заказ</a>")
 
     payload = json.dumps({
         'chat_id': chat_id,
@@ -252,7 +345,8 @@ def send_tg(token: str, chat_id: str, item: dict) -> bool:
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--dry-run', action='store_true')
-    ap.add_argument('--init-latest', type=int, default=0, help='On first run, send only N freshest matches and mark older as seen')
+    ap.add_argument('--init-latest', type=int, default=0)
+    ap.add_argument('--export-only', action='store_true', help='Only update docs/orders.json without sending TG alerts')
     args = ap.parse_args()
 
     env = load_env()
@@ -272,31 +366,28 @@ def main():
             except Exception:
                 pass
 
-    # Sort newest first
     all_items.sort(key=lambda x: x.get('date') or '', reverse=True)
-    fresh = [x for x in all_items if x['id'] not in seen]
+    save_orders_feed(all_items, channels)
 
+    fresh = [x for x in all_items if x['id'] not in seen]
     print(f'Scanned {len(channels)} TG channels + 2 free boards -> matched={len(all_items)}, fresh={len(fresh)}')
 
-    if args.dry_run:
-        for item in fresh[:10]:
-            print(f"  [{item['source']}] {item['date'][:16]} | {item['url']} | {item['text'][:90].replace(chr(10), ' ')}")
+    if args.dry_run or args.export_only:
         return
 
     if not token or not chat_id:
-        print('Missing BOT_TOKEN or CHAT_ID in ~/.config/neex-warm-radar/env', file=sys.stderr)
+        print('Missing BOT_TOKEN or CHAT_ID', file=sys.stderr)
         sys.exit(1)
 
     now_ts = int(time.time())
     to_send = fresh
     if args.init_latest > 0:
         to_send = fresh[:args.init_latest]
-        # Mark all remaining older items as seen so we don't spam backlog
         for item in fresh[args.init_latest:]:
             seen[item['id']] = now_ts
 
     sent_cnt = 0
-    for item in reversed(to_send):  # send oldest-to-newest so freshest is at bottom of chat
+    for item in reversed(to_send):
         if send_tg(token, chat_id, item):
             seen[item['id']] = now_ts
             sent_cnt += 1
