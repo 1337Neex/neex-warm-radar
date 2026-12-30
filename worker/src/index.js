@@ -88,8 +88,21 @@ async function loadOrders(env, fresh = false) {
   return r.json();
 }
 
+const CLOSED_RE = /(?:(?:ваканси[яи]|заказ|проект|задач[аи]|позици[яи]|поиск|набор|заявк[аи]|тендер|подбор)\s*[:—–-]?\s*(?:уже\s+)?(?:закрыт[аоы]?|заверш[её]н[аоы]?|остановлен[аоы]?|приостановлен[аоы]?|снят[аоы]?|выполнен[аоы]?|отмен[её]н[аоы]?|не\s*актуальн[аоы]?)|(?:уже\s+|больше\s+)?не\s*актуальн[аоы]?|(?:исполнител[ья]|разработчик|дизайнер|специалист|кандидат|подрядчик|человек|мастер|фрилансер)\s+(?:уже\s+)?(?:найд[её]н[аоы]?|выбран[аоы]?|определ[её]н[аоы]?|взят[аоы]?)|уже\s+нашл[иа]\s+(?:исполнител|разработчик|дизайнер|специалист|человек|подрядчик)|отклик(?:и|ов)\s+(?:больше\s+)?(?:не\s+принимаются|закрыты|остановлены|завершены)|при[её]м\s+(?:заявок|откликов)\s+(?:закрыт|заверш[её]н|остановлен)|стоп[\s-]*(?:набор|отклики|заявки|поиск)|❌\s*(?:закрыт|ваканси|заказ|не\s*актуальн|стоп)|\b(?:closed|position\s+filled|no\s+longer\s+(?:open|accepting|relevant))\b)/i;
+
+function isOpenOrder(o) {
+  const txt = `${o.title || ''} ${o.text || ''}`;
+  if (CLOSED_RE.test(txt)) return false;
+  if (o.date) {
+    const ts = Date.parse(o.date);
+    if (Number.isFinite(ts) && Date.now() - ts > 7 * 86400 * 1000) return false;
+  }
+  return true;
+}
+
 function filterOrders(orders, niche, mode) {
   let list = orders.filter((o) => {
+    if (!isOpenOrder(o)) return false;
     if (niche !== 'all') {
       const tags = Array.isArray(o.tags) && o.tags.length ? o.tags : [o.niche || 'dev'];
       if (!tags.includes(niche)) return false;

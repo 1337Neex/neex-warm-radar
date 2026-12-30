@@ -57,11 +57,31 @@ JUNK_RE = re.compile(
     re.I
 )
 
+# Smart detector for closed, filled, cancelled, or no-longer-relevant orders/vacancies
+CLOSED_RE = re.compile(
+    r'(?:'
+    r'(?:ваканси[яи]|заказ|проект|задач[аи]|позици[яи]|поиск|набор|заявк[аи]|тендер|подбор)\s*[:—–-]?\s*(?:уже\s+)?(?:закрыт[аоы]?|заверш[её]н[аоы]?|остановлен[аоы]?|приостановлен[аоы]?|снят[аоы]?|выполнен[аоы]?|отмен[её]н[аоы]?|не\s*актуальн[аоы]?)|'
+    r'(?:уже\s+|больше\s+)?не\s*актуальн[аоы]?|'
+    r'(?:исполнител[ья]|разработчик|дизайнер|специалист|кандидат|подрядчик|человек|мастер|фрилансер)\s+(?:уже\s+)?(?:найд[её]н[аоы]?|выбран[аоы]?|определ[её]н[аоы]?|взят[аоы]?)|'
+    r'уже\s+нашл[иа]\s+(?:исполнител|разработчик|дизайнер|специалист|человек|подрядчик)|'
+    r'отклик(?:и|ов)\s+(?:больше\s+)?(?:не\s+принимаются|закрыты|остановлены|завершены)|'
+    r'при[её]м\s+(?:заявок|откликов)\s+(?:закрыт|заверш[её]н|остановлен)|'
+    r'стоп[\s-]*(?:набор|отклики|заявки|поиск)|'
+    r'❌\s*(?:закрыт|ваканси|заказ|не\s*актуальн|стоп)|'
+    r'\b(?:closed|position\s+filled|no\s+longer\s+(?:open|accepting|relevant))\b'
+    r')',
+    re.I
+)
+
+STRIKE_CLOSED_RE = re.compile(r'<(?:s|del)\b[^>]*>[^<]*(?:@[A-Za-z0-9_]+|t\.me/|http|ваканси|заказ|ищу|требуется)[^<]*</(?:s|del)>', re.I)
+
 BUYER_HINT_RE = re.compile(
     r'(?:нуж(?:ен|на|ны|но)|необходимо|требу(?:ется|ются)|ищу|ищем|задача|проект|заказ|'
     r'сделать|создать|разработать|доработать|переделать|сверстать|настроить|редизайн|бюджет|оплата|сроки|тз\b|вакансия)',
     re.I
 )
+
+MAX_AGE_DAYS = 7
 
 # Niche classification patterns
 NICHE_RULES = [
@@ -171,8 +191,24 @@ def strip_tags(s: str) -> str:
     s = re.sub(r'\n{3,}', '\n\n', s)
     return s.strip()
 
-def qualifies(text: str) -> bool:
+def is_too_old(dt_str: str) -> bool:
+    if not dt_str:
+        return False
+    try:
+        dt = datetime.datetime.fromisoformat(dt_str.replace('Z', '+00:00'))
+        age = datetime.datetime.now(datetime.timezone.utc) - dt
+        return age.total_seconds() > MAX_AGE_DAYS * 86400
+    except Exception:
+        return False
+
+def qualifies(text: str, raw_html: str = '', dt_str: str = '') -> bool:
     if not text or len(text) < 25:
+        return False
+    if is_too_old(dt_str):
+        return False
+    if CLOSED_RE.search(text):
+        return False
+    if raw_html and STRIKE_CLOSED_RE.search(raw_html):
         return False
     if not TARGET_RE.search(text):
         return False
@@ -202,36 +238,40 @@ def enrich_item(item: dict) -> dict:
     item['budgetRub'] = budget_rub
     return item
 
-def parse_tg_channel(ch: str) -> list[dict]:
+def parse_tg_channel(ch: str) -> tuple[list[dict], set[str]]:
     out = []
+    removed = set()
     try:
         page = fetch_url(f'https://t.me/s/{ch}')
     except Exception:
-        return out
+        return out, removed
     blocks = page.split('tgme_widget_message_wrap')
     for blk in blocks[1:]:
         pm = re.search(r'data-post="([^"]+)"', blk)
         if not pm:
             continue
         post_id = pm.group(1)
+        full_id = f'tg:{post_id}'
         tm = re.search(r'class="tgme_widget_message_text[^"]*"[^>]*>(.*?)</div>', blk, re.S)
         if not tm:
             continue
-        text = strip_tags(tm.group(1))
-        if not qualifies(text):
-            continue
+        raw_html = tm.group(1)
+        text = strip_tags(raw_html)
         dm = re.search(r'<time[^>]+datetime="([^"]+)"', blk)
         dt = dm.group(1) if dm else ''
+        if not qualifies(text, raw_html=raw_html, dt_str=dt):
+            removed.add(full_id)
+            continue
         contacts = extract_contacts(text, ch)
         out.append(enrich_item({
-            'id': f'tg:{post_id}',
+            'id': full_id,
             'source': f'@{ch}',
             'url': f'https://t.me/{post_id}',
             'date': dt,
             'text': text[:1600],
             'contacts': contacts,
         }))
-    return out
+    return out, removed
 
 def parse_codelance() -> list[dict]:
     out = []
@@ -285,14 +325,18 @@ def parse_workink() -> list[dict]:
         }))
     return out
 
-def save_orders_feed(scanned_items: list[dict], channels: list[str]):
+def save_orders_feed(scanned_items: list[dict], channels: list[str], removed_ids: set[str]):
     existing = {}
     if ORDERS_OUT.exists():
         try:
             old = json.loads(ORDERS_OUT.read_text(encoding='utf-8'))
             for o in old.get('orders', []):
-                if o.get('id'):
-                    existing[o['id']] = o
+                oid = o.get('id')
+                if not oid or oid in removed_ids:
+                    continue
+                if not qualifies(o.get('text', ''), dt_str=o.get('date', '')):
+                    continue
+                existing[oid] = o
         except Exception:
             pass
     for item in scanned_items:
@@ -306,7 +350,7 @@ def save_orders_feed(scanned_items: list[dict], channels: list[str]):
     }
     ORDERS_OUT.parent.mkdir(parents=True, exist_ok=True)
     ORDERS_OUT.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding='utf-8')
-    print(f'Saved web panel feed: {ORDERS_OUT} ({len(merged)} orders)')
+    print(f'Saved web panel feed: {ORDERS_OUT} ({len(merged)} orders, purged {len(removed_ids)} closed/disqualified)')
 
 MAIN_KEYBOARD = {
     'keyboard': [
@@ -378,18 +422,25 @@ def main():
     seen = load_seen()
 
     all_items = []
+    removed_ids = set()
     with concurrent.futures.ThreadPoolExecutor(max_workers=10) as ex:
-        futs = [ex.submit(parse_tg_channel, ch) for ch in channels]
-        futs.append(ex.submit(parse_codelance))
-        futs.append(ex.submit(parse_workink))
-        for f in concurrent.futures.as_completed(futs):
+        tg_futs = [ex.submit(parse_tg_channel, ch) for ch in channels]
+        board_futs = [ex.submit(parse_codelance), ex.submit(parse_workink)]
+        for f in concurrent.futures.as_completed(tg_futs):
+            try:
+                items, rem = f.result()
+                all_items.extend(items)
+                removed_ids.update(rem)
+            except Exception:
+                pass
+        for f in concurrent.futures.as_completed(board_futs):
             try:
                 all_items.extend(f.result())
             except Exception:
                 pass
 
     all_items.sort(key=lambda x: x.get('date') or '', reverse=True)
-    save_orders_feed(all_items, channels)
+    save_orders_feed(all_items, channels, removed_ids)
 
     fresh = [x for x in all_items if x['id'] not in seen]
     print(f'Scanned {len(channels)} TG channels + 2 free boards -> matched={len(all_items)}, fresh={len(fresh)}')
