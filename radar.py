@@ -73,12 +73,16 @@ SELLER_SPAM_RE = re.compile(
 
 JUNK_RE = re.compile(
     r'(?:карточк[аи]\s+(?:для\s+)?(?:wb|вб|wildberries|ozon|озон|маркетплейс)|инфографик[аиуе]?\b|'
+    r'маркетплейс|\bwb\b|\bвб\b|вайлдберриз|wildberries|ozon|озон|'
     r'инфобуст|платн(?:ой|ая|ую)\s+подписк|помощник\s+дизайнера|'
+    r'я\s+с\s+вакансией|обязательно\s+нужна\s+насмотренность|важно\s+понимание\s+принципов\s+работы\s+с\s+маркетплейс|'
+    r'я\s+не\s+дизайнер,\s+но\s+мне\s+кажется|#сайтолог\b|#smm\b|#смм\b|#рилс|#reels|#сторис|'
     r'\b1с\b|1с[\s-]разработчик|в\s+офис\s+(?:г\.|москва|спб)|официальное\s+трудоустройство.{0,30}в\s+офис|'
     r'риелтор|холодные\s+звонки|менеджер\s+по\s+(?:продажам|поиску\s+клиентов|работе\s+с\s+клиентами)|'
     r'smm[\s-]*менеджер|смм[\s-]*менеджер|таргетолог|копирайтер|курьер|водитель|'
     r'смотреть\s+тикток|ставить\s+лайки|добавлять\s+в\s+избранное|если\s+тебе\s+14\+|'
-    r'заработок\s*:\s*от\s+\d.{0,20}в\s+день|claude\s+code\s+из\s+россии|без\s+vpn\s+и\s+без\s+зарубежной\s+карты)',
+    r'заработок\s*:\s*от\s+\d.{0,20}в\s+день|работа\s+с\s+телефона|без\s+опыта.{0,25}в\s+день|'
+    r'claude\s+code\s+из\s+россии|без\s+vpn\s+и\s+без\s+зарубежной\s+карты)',
     re.I
 )
 
@@ -169,14 +173,23 @@ def extract_budget(text: str) -> tuple[str, int]:
             return f'${raw_n:,}'.replace(',', ' '), raw_n * 95
     return '', 0
 
+GREETING_LINE_RE = re.compile(
+    r'^(?:всем\s+привет|привет(?:ствую)?|здравствуйте|добрый\s+(?:день|вечер|утро)|доброго\s+времени|'
+    r'я\s+с\s+вакансией|актуально|объявление|срочно)[!.,\s👍👋🔥⚡]*$',
+    re.I
+)
+
+
 def extract_title(text: str) -> str:
     for line in text.splitlines():
-        clean = re.sub(r'^[#\s🔥⚡️🌕🖥🕹💼💰🚀📌👉✅👋😊➖•—–-]+', '', line).strip()
-        # Skip pure hashtag lines
+        clean = re.sub(r'^[#\s🔥⚡️🌕🖥🕹💼💰🚀📌👉✅👋😊👍➖•—–-]+', '', line).strip()
+        # Skip pure hashtag lines and generic greetings
         if not clean or re.fullmatch(r'(?:#[\wа-яА-ЯёЁ]+\s*)+', clean):
             continue
+        if GREETING_LINE_RE.match(clean):
+            continue
         clean = re.sub(r'\s+', ' ', clean)
-        if len(clean) >= 10:
+        if len(clean) >= 12:
             return clean[:110] + ('…' if len(clean) > 110 else '')
     flat = re.sub(r'\s+', ' ', text).strip()
     return flat[:110] + ('…' if len(flat) > 110 else '')

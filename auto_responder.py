@@ -75,14 +75,27 @@ CHAT_BUYER_STRONG_RE = re.compile(
 DEFAULT_WORKER_URL = 'https://neex-warm-radar.neex-team-service.workers.dev'
 
 # Extra strict filter for automated DMs (skip HR forms, full-time staff, agency middlemen)
+CHAT_BAIT_RE = re.compile(
+    r'(?:я\s+с\s+вакансией|маркетплейс|\bwb\b|\bвб\b|вайлдберриз|wildberries|ozon|'
+    r'обязательно\s+нужна\s+насмотренность|я\s+не\s+дизайнер,\s+но\s+мне\s+кажется|'
+    r'#сайтолог\b|#smm\b|#смм\b|#рилс|#reels|#сторис|#карточки|'
+    r'пиши(?:те)?\s+(?:в\s+лс\s+)?[«"\+]|ставь(?:те)?\s*\+|пиши(?:те)?\s+слово|'
+    r'переходите\s+в\s+бот|работа\s+с\s+телефона|без\s+опыта.{0,25}в\s+день|'
+    r'от\s+\d+\s*(?:000|к)\s*₽?\s*в\s*день)',
+    re.I
+)
 AUTO_SKIP_RE = re.compile(
     r'(?:docs\.google\.com/forms|forms\.gle|hh\.ru|superjob|avito\.ru/vacancies|'
     r'в\s+штат|фулл[\s-]?тайм|full[\s-]?time|полн(?:ая|ый)\s+занятост|график\s+5/2|#офис\b|#гибрид\b|'
     r'опыт\s+(?:работы\s+)?от\s+[2-9]\s*(?:лет|год)|senior|тимлид|team\s*lead|'
     r'тестовое\s+задание|инфобуст|платн(?:ой|ая|ую)\s+подписк|инфографик|'
     r'помощник\s+дизайнера|диспетчер|оператор\s+(?:колл|поддержк|сервиса)|'
-    r'битрикс24|bitrix24|\b1с\b|wildberries|ozon|lamoda)',
+    r'битрикс24|bitrix24|\b1с\b|wildberries|ozon|lamoda|маркетплейс|\bwb\b|\bвб\b|я\s+с\s+вакансией)',
     re.I
+)
+BAD_HANDLE_FRAGMENTS = (
+    'channel', 'admin', 'support', 'manager_bot', 'zakaz', 'rabota',
+    'vacanc', 'vakans', 'freelance', 'brandmanager', 'wbbrand', 'wbmgr', 'hr_', '_hr',
 )
 
 MAX_ORDER_AGE_MIN = 180
@@ -183,18 +196,24 @@ def order_age_minutes(iso_date: str) -> float:
         return 9999.0
 
 
+def is_bad_handle(h: str, src: str = '') -> bool:
+    low = h.lstrip('@').strip().lower()
+    if not low or (src and low == src.lstrip('@').lower()):
+        return True
+    if low.endswith('bot') or low in radar.SPAM_HANDLES:
+        return True
+    if any(bad in low for bad in BAD_HANDLE_FRAGMENTS):
+        return True
+    if re.search(r'(?:^|_)wb(?:$|_|[a-z]*manager)', low):
+        return True
+    return False
+
+
 def pick_best_handle(contacts: list[str], source: str) -> str:
-    src = source.lstrip('@').lower()
     for c in contacts or []:
         h = c.lstrip('@').strip()
-        low = h.lower()
-        if not h or low == src:
-            continue
-        if low.endswith('bot') or low in radar.SPAM_HANDLES:
-            continue
-        if any(bad in low for bad in ('channel', 'admin', 'support', 'manager_bot', 'zakaz', 'rabota', 'vacanc', 'freelance')):
-            continue
-        return h
+        if not is_bad_handle(h, source):
+            return h
     return ''
 
 
@@ -219,11 +238,26 @@ def build_human_reply(profile: dict, order: dict) -> str:
     ny = new_year_phrase_msk()
     ny_part = f' {ny}' if ny else ''
 
-    greetings = [
-        f'Здравствуйте!{ny_part} Увидел ваш запрос («{title}»).',
-        f'Добрый день!{ny_part} Заинтересовала задача: «{title}».',
-        f'Здравствуйте!{ny_part} Откликаюсь по вашему посту («{title}»).',
-    ]
+    # Only quote title if it actually describes a real technical task (not a filler line)
+    good_title = len(title) >= 18 and bool(radar.TARGET_RE.search(title))
+    if good_title:
+        greetings = [
+            f'Здравствуйте!{ny_part} Увидел ваш запрос («{title}»).',
+            f'Добрый день!{ny_part} Заинтересовала задача: «{title}».',
+            f'Здравствуйте!{ny_part} Откликаюсь по вашему посту («{title}»).',
+        ]
+    else:
+        niche_topic = {
+            'bot': 'по разработке Telegram-бота',
+            'ai': 'по автоматизации / ИИ',
+            'design': 'по веб-дизайну',
+            'site': 'по разработке сайта',
+        }.get(niche, 'по разработке')
+        greetings = [
+            f'Здравствуйте!{ny_part} Увидел ваш запрос {niche_topic}.',
+            f'Добрый день!{ny_part} Заинтересовала ваша задача {niche_topic}.',
+            f'Здравствуйте!{ny_part} Откликаюсь по вашему посту {niche_topic}.',
+        ]
 
     if niche == 'bot':
         bodies = [
@@ -339,7 +373,7 @@ async def scan_public_chats(
         try:
             async for msg in client.iter_messages(entity, limit=25):
                 text = (msg.raw_text or '').strip()
-                if not text or len(text) < 35:
+                if not text or len(text) < 75:
                     continue
                 msg_dt = msg.date
                 if msg_dt.tzinfo is None:
@@ -349,6 +383,8 @@ async def scan_public_chats(
                     break
                 oid = f'tgchat:{ch}/{msg.id}'
                 if oid in replied['orders']:
+                    continue
+                if CHAT_BAIT_RE.search(text):
                     continue
                 if CHAT_SELLER_RE.search(text) and not CHAT_BUYER_STRONG_RE.search(text):
                     continue
@@ -365,7 +401,7 @@ async def scan_public_chats(
                     sender = await msg.get_sender()
                     if isinstance(sender, types.User) and not sender.bot and not sender.deleted and not sender.is_self and sender.username:
                         cand_h = sender.username.strip()
-                        if cand_h.lower() not in radar.SPAM_HANDLES and not cand_h.lower().endswith('bot'):
+                        if not is_bad_handle(cand_h, f'@{ch}'):
                             handle = cand_h
                 if not handle or handle.lower() in replied['handles']:
                     continue
