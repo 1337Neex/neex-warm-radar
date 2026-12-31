@@ -16,6 +16,7 @@ Polls the Cloudflare Worker (`GET /auto-state`) for timed sessions started via
      finishes, daily limit is reached, user stops it, or FloodWait/PeerFlood occurs.
 """
 import asyncio
+import concurrent.futures
 import datetime
 import json
 import os
@@ -38,24 +39,71 @@ CONFIG_DIR = Path.home() / '.config' / 'neex-warm-radar'
 ENV_FILE = CONFIG_DIR / 'env'
 SESSION_BASE = CONFIG_DIR / 'userbot'
 REPLIED_FILE = CONFIG_DIR / 'replied.json'
+CHATS_FILE = Path(os.environ.get('RADAR_CHATS', str(CONFIG_DIR / 'chats.txt')))
+REPO_CHATS_FILE = SCRIPT_DIR / 'chats.txt'
+
+DEFAULT_CHATS = [
+    'onlayn_rabota',
+    'frilanc',
+    'freelance_birzha',
+    'python_django_work',
+    'chat_frilans',
+    'python_vacancy',
+    'frilans_chat',
+    'freelance_chat',
+    'freelance_taverna',
+]
+
+# Extra strict seller-promo filter for open freelance chats
+CHAT_SELLER_RE = re.compile(
+    r'(?:портфолио\s*[:—-]|мои\s+работы|сделаю\s+(?:вам\s+)?(?:сайт|лендинг|бота|дизайн)|'
+    r'беру\s+заказы|свобод(?:ен|на)\s+(?:для|к)\s+заказ|прайс\s*[:—-]|'
+    r'опыт\s+работы\s+\d|пишу\s+(?:на\s+)?python|верстаю\s+сайты|'
+    r'занимаюсь\s+разработкой|оказываю\s+услуги|выполняю\s+заказы|'
+    r'готова?\s+взять\s+(?:в\s+работу|проект)|ищу\s+клиентов|ищу\s+заказы|#резюме|#услуги)',
+    re.I
+)
+CHAT_BUYER_STRONG_RE = re.compile(
+    r'(?:ищ(?:у|ем)\s+(?:разработчик|дизайнер|верстальщик|программист|специалист|исполнител|фрилансер|кто)|'
+    r'нуж(?:ен|на|ны|но)\s+(?:сайт|лендинг|бот|телеграм|дизайн|парсер|скрипт|разработчик|дизайнер|верстальщик|специалист|сделать|создать|доработать|переделать|настроить)|'
+    r'требуется\s+(?:разработчик|дизайнер|сделать|создать|разработать|настроить|сайт|бот)|'
+    r'кто\s+(?:может|сможет|возьм[её]тся|сделает)\s+(?:сделать|создать|написать|сверстать|настроить|разработать)|'
+    r'надо\s+(?:сделать|создать|написать|доработать|сверстать)|#заказ\b|#ищуисполнителя\b)',
+    re.I
+)
 
 DEFAULT_WORKER_URL = 'https://neex-warm-radar.neex-team-service.workers.dev'
 
 # Extra strict filter for automated DMs (skip HR forms, full-time staff, agency middlemen)
 AUTO_SKIP_RE = re.compile(
     r'(?:docs\.google\.com/forms|forms\.gle|hh\.ru|superjob|avito\.ru/vacancies|'
-    r'в\s+штат|фулл[\s-]?тайм|full[\s-]?time|полн(?:ая|ый)\s+занятост|график\s+5/2|'
+    r'в\s+штат|фулл[\s-]?тайм|full[\s-]?time|полн(?:ая|ый)\s+занятост|график\s+5/2|#офис\b|#гибрид\b|'
     r'опыт\s+(?:работы\s+)?от\s+[2-9]\s*(?:лет|год)|senior|тимлид|team\s*lead|'
     r'тестовое\s+задание|инфобуст|платн(?:ой|ая|ую)\s+подписк|инфографик|'
-    r'помощник\s+дизайнера|битрикс24|bitrix24|\b1с\b|wildberries|ozon|lamoda)',
+    r'помощник\s+дизайнера|диспетчер|оператор\s+(?:колл|поддержк|сервиса)|'
+    r'битрикс24|bitrix24|\b1с\b|wildberries|ozon|lamoda)',
     re.I
 )
 
-MAX_ORDER_AGE_MIN = 90
+MAX_ORDER_AGE_MIN = 180
 MIN_DM_GAP_SEC = 95
 MAX_DM_GAP_SEC = 210
 POLL_IDLE_SEC = 25
 SCAN_ACTIVE_SEC = 90
+MAX_SENDS_PER_SCAN = 3
+
+
+def load_chats() -> list[str]:
+    for path in (CHATS_FILE, REPO_CHATS_FILE):
+        if path.exists():
+            chats = [
+                l.strip().lstrip('@')
+                for l in path.read_text(encoding='utf-8').splitlines()
+                if l.strip() and not l.strip().startswith('#')
+            ]
+            if chats:
+                return chats
+    return DEFAULT_CHATS
 
 
 def load_env() -> dict:
@@ -208,35 +256,128 @@ def build_human_reply(profile: dict, order: dict) -> str:
 def scan_fresh_candidates(enabled_niches: set[str], replied: dict) -> list[dict]:
     channels = radar.load_channels()
     candidates = []
-    for ch in channels:
+    seen_ids = set()
+
+    def _fetch(ch: str):
         try:
-            items = radar.scrape_tg_channel(ch)
-        except Exception:
-            continue
-        for item in items:
-            if item['id'] in replied['orders']:
-                continue
-            age_m = order_age_minutes(item.get('date', ''))
-            if age_m > MAX_ORDER_AGE_MIN:
-                continue
-            full_txt = f"{item.get('title', '')}\n{item.get('text', '')}"
-            if AUTO_SKIP_RE.search(full_txt):
-                continue
-            tags = set(item.get('tags') or [item.get('niche', 'dev')])
-            if enabled_niches and not (tags & enabled_niches):
-                continue
-            handle = pick_best_handle(item.get('contacts', []), item.get('source', ''))
-            if not handle:
-                continue
-            if handle.lower() in replied['handles']:
-                continue
-            item['_handle'] = handle
-            item['_age_m'] = age_m
-            candidates.append(item)
+            items, _ = radar.parse_tg_channel(ch)
+            return items
+        except Exception as e:
+            print(f'[auto] channel @{ch} parse error: {e}', flush=True)
+            return []
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=12) as ex:
+        for items in ex.map(_fetch, channels):
+            for item in items:
+                if item['id'] in replied['orders'] or item['id'] in seen_ids:
+                    continue
+                age_m = order_age_minutes(item.get('date', ''))
+                if age_m > MAX_ORDER_AGE_MIN:
+                    continue
+                full_txt = f"{item.get('title', '')}\n{item.get('text', '')}"
+                if AUTO_SKIP_RE.search(full_txt):
+                    continue
+                tags = set(item.get('tags') or [item.get('niche', 'dev')])
+                if enabled_niches and not (tags & enabled_niches):
+                    continue
+                handle = pick_best_handle(item.get('contacts', []), item.get('source', ''))
+                if not handle:
+                    continue
+                if handle.lower() in replied['handles']:
+                    continue
+                item['_handle'] = handle
+                item['_age_m'] = age_m
+                seen_ids.add(item['id'])
+                candidates.append(item)
 
     # Sort newest first, prioritize bot/site
     candidates.sort(key=lambda x: (x['_age_m'], 0 if x.get('niche') in ('bot', 'site') else 1))
     return candidates
+
+
+async def scan_public_chats(
+    client: TelegramClient,
+    chat_entities: dict,
+    bad_chats: set[str],
+    enabled_niches: set[str],
+    replied: dict,
+) -> list[dict]:
+    chats = load_chats()
+    out = []
+    now_utc = datetime.datetime.now(datetime.timezone.utc)
+
+    for ch in chats:
+        if ch in bad_chats:
+            continue
+        entity = chat_entities.get(ch)
+        if entity is None:
+            try:
+                entity = await client.get_entity(ch)
+                chat_entities[ch] = entity
+                await asyncio.sleep(0.4)
+            except errors.FloodWaitError as fw:
+                print(f'[auto] chat resolve FloodWait {fw.seconds}s — skipping remaining chats this pass', flush=True)
+                break
+            except Exception as e:
+                print(f'[auto] skip chat @{ch} (resolve failed: {e})', flush=True)
+                bad_chats.add(ch)
+                continue
+
+        try:
+            async for msg in client.iter_messages(entity, limit=25):
+                text = (msg.raw_text or '').strip()
+                if not text or len(text) < 35:
+                    continue
+                msg_dt = msg.date
+                if msg_dt.tzinfo is None:
+                    msg_dt = msg_dt.replace(tzinfo=datetime.timezone.utc)
+                age_m = max(0.0, (now_utc - msg_dt).total_seconds() / 60.0)
+                if age_m > MAX_ORDER_AGE_MIN:
+                    break
+                oid = f'tgchat:{ch}/{msg.id}'
+                if oid in replied['orders']:
+                    continue
+                if CHAT_SELLER_RE.search(text) and not CHAT_BUYER_STRONG_RE.search(text):
+                    continue
+                if not CHAT_BUYER_STRONG_RE.search(text):
+                    continue
+                dt_iso = msg_dt.isoformat()
+                if not radar.qualifies(text, dt_str=dt_iso):
+                    continue
+                if AUTO_SKIP_RE.search(text):
+                    continue
+                contacts = radar.extract_contacts(text, ch)
+                handle = pick_best_handle(contacts, f'@{ch}')
+                if not handle:
+                    sender = await msg.get_sender()
+                    if isinstance(sender, types.User) and not sender.bot and not sender.deleted and not sender.is_self and sender.username:
+                        cand_h = sender.username.strip()
+                        if cand_h.lower() not in radar.SPAM_HANDLES and not cand_h.lower().endswith('bot'):
+                            handle = cand_h
+                if not handle or handle.lower() in replied['handles']:
+                    continue
+                item = radar.enrich_item({
+                    'id': oid,
+                    'source': f'@{ch}',
+                    'url': f'https://t.me/{ch}/{msg.id}',
+                    'date': dt_iso,
+                    'text': text[:1600],
+                    'contacts': [f'@{handle}'],
+                })
+                tags = set(item.get('tags') or [item.get('niche', 'dev')])
+                if enabled_niches and not (tags & enabled_niches):
+                    continue
+                item['_handle'] = handle
+                item['_age_m'] = age_m
+                out.append(item)
+        except errors.FloodWaitError as fw:
+            print(f'[auto] chat @{ch} FloodWait {fw.seconds}s — skipping remaining chats this pass', flush=True)
+            break
+        except Exception as e:
+            print(f'[auto] chat @{ch} read error: {e}', flush=True)
+            continue
+
+    return out
 
 
 async def user_requires_stars(client: TelegramClient, entity) -> int:
@@ -306,6 +447,8 @@ async def run_daemon():
 
     replied = load_replied()
     caff = CaffeinateGuard()
+    chat_entities: dict = {}
+    bad_chats: set[str] = set()
     last_dm_ts = 0.0
     last_scan_ts = 0.0
     stop_flag = False
@@ -373,11 +516,28 @@ async def run_daemon():
 
             last_scan_ts = now_s
             enabled_niches = set(profile.get('niches') or ['site', 'bot', 'ai', 'design'])
-            candidates = await asyncio.to_thread(scan_fresh_candidates, enabled_niches, replied)
-            print(f'[auto] scan: {len(candidates)} fresh candidates (sent {sent_today}/{daily_limit})', flush=True)
+            ch_candidates = await asyncio.to_thread(scan_fresh_candidates, enabled_niches, replied)
+            chat_candidates = await scan_public_chats(client, chat_entities, bad_chats, enabled_niches, replied)
+            # Deduplicate by handle across channels + chats (keep newest)
+            combined = ch_candidates + chat_candidates
+            combined.sort(key=lambda x: (x['_age_m'], 0 if x.get('niche') in ('bot', 'site') else 1))
+            seen_handles_pass = set()
+            candidates = []
+            for it in combined:
+                hl = it['_handle'].lower()
+                if hl in seen_handles_pass:
+                    continue
+                seen_handles_pass.add(hl)
+                candidates.append(it)
+            print(
+                f'[auto] scan: {len(candidates)} fresh candidates '
+                f'(channels={len(ch_candidates)}, chats={len(chat_candidates)}, sent {sent_today}/{daily_limit})',
+                flush=True,
+            )
 
+            sent_this_scan = 0
             for item in candidates:
-                if stop_flag:
+                if stop_flag or sent_this_scan >= MAX_SENDS_PER_SCAN:
                     break
                 # Re-check timer & limit before each DM
                 if int(time.time() * 1000) >= until_ts or sent_today >= daily_limit:
@@ -389,13 +549,18 @@ async def run_daemon():
                 if last_dm_ts > 0 and gap < min_gap:
                     wait_s = min_gap - gap
                     print(f'[auto] cooldown {int(wait_s)}s before next DM...', flush=True)
-                    # Sleep in small chunks so we react quickly if user hits Stop
+                    # Sleep in small chunks so we react quickly if user hits Stop and keep heartbeat fresh
                     slept = 0.0
                     aborted = False
+                    hb_tick = 0.0
                     while slept < wait_s and not stop_flag:
                         step = min(15.0, wait_s - slept)
                         await asyncio.sleep(step)
                         slept += step
+                        hb_tick += step
+                        if hb_tick >= 40.0:
+                            hb_tick = 0.0
+                            await asyncio.to_thread(worker_post_event, worker_url, secret, {'type': 'heartbeat'})
                         chk = await asyncio.to_thread(worker_get_state, worker_url, secret)
                         if chk and not (chk.get('state') or {}).get('active'):
                             aborted = True
@@ -464,6 +629,7 @@ async def run_daemon():
                 # Success!
                 last_dm_ts = time.time()
                 sent_today += 1
+                sent_this_scan += 1
                 replied['handles'][handle.lower()] = int(last_dm_ts)
                 replied['orders'][item['id']] = int(last_dm_ts)
                 save_replied(replied)

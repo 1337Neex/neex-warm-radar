@@ -31,6 +31,28 @@ DEFAULT_CHANNELS = [
     'job_for_bots',
     'designer_ru',
     'webdesign_jobs',
+    'free_Design1',
+    'freelancetg_web',
+    'freelancetg_bots',
+    'freelancetg_dev',
+    'freelancetg_design',
+    'kwork_birzha',
+    'itjobs_nocode',
+    'vibe_coding_jobs',
+    'FreeWorkFeed',
+    'job_python',
+    'job_react',
+    'JScript_jobs',
+    'ai_rabota',
+    'digitaltender',
+    'tilda_profi',
+    'distantsiya',
+    'vdhl_good',
+    'Normfreelance',
+    'workayte',
+    'proglib_jobs',
+    'devjobs',
+    'remote_jobs_ru',
 ]
 
 UA = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'
@@ -54,7 +76,9 @@ JUNK_RE = re.compile(
     r'инфобуст|платн(?:ой|ая|ую)\s+подписк|помощник\s+дизайнера|'
     r'\b1с\b|1с[\s-]разработчик|в\s+офис\s+(?:г\.|москва|спб)|официальное\s+трудоустройство.{0,30}в\s+офис|'
     r'риелтор|холодные\s+звонки|менеджер\s+по\s+(?:продажам|поиску\s+клиентов|работе\s+с\s+клиентами)|'
-    r'smm[\s-]*менеджер|смм[\s-]*менеджер|таргетолог|копирайтер|курьер|водитель)',
+    r'smm[\s-]*менеджер|смм[\s-]*менеджер|таргетолог|копирайтер|курьер|водитель|'
+    r'смотреть\s+тикток|ставить\s+лайки|добавлять\s+в\s+избранное|если\s+тебе\s+14\+|'
+    r'заработок\s*:\s*от\s+\d.{0,20}в\s+день|claude\s+code\s+из\s+россии|без\s+vpn\s+и\s+без\s+зарубежной\s+карты)',
     re.I
 )
 
@@ -76,9 +100,17 @@ CLOSED_RE = re.compile(
 
 STRIKE_CLOSED_RE = re.compile(r'<(?:s|del)\b[^>]*>[^<]*(?:@[A-Za-z0-9_]+|t\.me/|http|ваканси|заказ|ищу|требуется)[^<]*</(?:s|del)>', re.I)
 
-# Known spam/funnel-bait accounts & bait-post signatures (short 1-liner + "➖➖➖➖" + "Контакты: @...")
-SPAM_HANDLES = {'bigboss1ik'}
+# Known spam/funnel-bait & channel-footer accounts
+SPAM_HANDLES = {
+    'bigboss1ik', 'best_itjob', 'it_rab', 'hr_rus', 'helloo81',
+    'normremote', 'normfreelance', 'normresume', 'normrprice',
+    'dnative', 'dnative_job100', 'dnative_job_review',
+    'tilda_master', 'haarrp', 'pro_python_code', 'itchannels_telegram',
+    'onlayn_rabota', 'freelance_tgbot',
+}
 BAIT_DIVIDER_RE = re.compile(r'➖{4,}')
+HANDLE_RE = re.compile(r'(?<![A-Za-z0-9._%+-])@[A-Za-z][A-Za-z0-9_]{3,31}(?!\.[A-Za-z]{2,})')
+TME_USER_RE = re.compile(r'https?://t\.me/([A-Za-z][A-Za-z0-9_]{3,31})(?=[\"\'\s?#)]|$)')
 
 BUYER_HINT_RE = re.compile(
     r'(?:нуж(?:ен|на|ны|но)|необходимо|требу(?:ется|ются)|ищу|ищем|задача|проект|заказ|'
@@ -106,8 +138,10 @@ NICHE_LABELS = {
 
 def classify_niche(text: str, source: str) -> tuple[str, list[str]]:
     tags = []
-    if source == '@job_for_bots':
+    if source in ('@job_for_bots', '@freelancetg_bots'):
         tags.append('bot')
+    elif source == '@tilda_profi':
+        tags.append('site')
     for key, rx in NICHE_RULES:
         if rx.search(text) and key not in tags:
             tags.append(key)
@@ -208,7 +242,7 @@ def is_too_old(dt_str: str) -> bool:
 
 def is_bait_post(text: str) -> bool:
     low = text.lower()
-    if any(f'@{h}' in low for h in SPAM_HANDLES):
+    if '@bigboss1ik' in low:
         return True
     # Classic TG funnel bait: ultra-short 1-liner + emoji divider "➖➖➖➖" + "Контакты: @..."
     body = re.sub(r'➖+.*$', '', text, flags=re.S)
@@ -242,12 +276,25 @@ def qualifies(text: str, raw_html: str = '', dt_str: str = '') -> bool:
         return False
     return True
 
-def extract_contacts(text: str, channel: str) -> list[str]:
+def extract_contacts(text: str, channel: str, raw_html: str = '') -> list[str]:
     found = []
-    for m in re.findall(r'@[A-Za-z][A-Za-z0-9_]{3,31}', text):
-        if m.lower().lstrip('@') != channel.lower():
-            if m not in found:
-                found.append(m)
+    ch_low = channel.lower().lstrip('@')
+    reserved = {'s', 'c', 'share', 'joinchat', 'addlist', 'proxy', 'socks', 'iv', ch_low}
+
+    def add_handle(h: str):
+        clean = h.lstrip('@').strip()
+        low = clean.lower()
+        if not clean or low in reserved or low in SPAM_HANDLES or low.endswith('bot'):
+            return
+        tag = f'@{clean}'
+        if tag.lower() not in [x.lower() for x in found]:
+            found.append(tag)
+
+    for m in HANDLE_RE.findall(text):
+        add_handle(m)
+    if raw_html:
+        for m in TME_USER_RE.findall(raw_html):
+            add_handle(m)
     return found[:3]
 
 def enrich_item(item: dict) -> dict:
@@ -284,7 +331,7 @@ def parse_tg_channel(ch: str) -> tuple[list[dict], set[str]]:
         if not qualifies(text, raw_html=raw_html, dt_str=dt):
             removed.add(full_id)
             continue
-        contacts = extract_contacts(text, ch)
+        contacts = extract_contacts(text, ch, raw_html=raw_html)
         out.append(enrich_item({
             'id': full_id,
             'source': f'@{ch}',
@@ -445,7 +492,7 @@ def main():
 
     all_items = []
     removed_ids = set()
-    with concurrent.futures.ThreadPoolExecutor(max_workers=10) as ex:
+    with concurrent.futures.ThreadPoolExecutor(max_workers=16) as ex:
         tg_futs = [ex.submit(parse_tg_channel, ch) for ch in channels]
         board_futs = [ex.submit(parse_codelance), ex.submit(parse_workink)]
         for f in concurrent.futures.as_completed(tg_futs):

@@ -125,12 +125,18 @@ async function saveProfile(env, chatId, profile) {
 }
 
 async function loadAutoState(env) {
-  const raw = await env.RADAR_KV.get('auto:state', 'json');
+  const [raw, hb] = await Promise.all([
+    env.RADAR_KV.get('auto:state', 'json'),
+    env.RADAR_KV.get('auto:hb', 'json'),
+  ]);
   const st = {
     ...DEFAULT_AUTO_STATE,
     ...(raw || {}),
     recent: Array.isArray(raw?.recent) ? raw.recent : [],
   };
+  if (hb && hb.ts && hb.ts > (st.lastHeartbeat || 0)) {
+    st.lastHeartbeat = hb.ts;
+  }
   const today = todayBarnaul();
   if (st.sentTodayDate !== today) {
     st.sentToday = 0;
@@ -481,15 +487,20 @@ export default {
         return new Response('Unauthorized', { status: 401 });
       }
       const body = await request.json().catch(() => ({}));
-      const state = await loadAutoState(env);
       const now = Date.now();
-      state.lastHeartbeat = now;
 
+      // Store heartbeat in its own KV key so eventual consistency never overwrites active auto:state!
       if (body.type === 'heartbeat') {
-        if (body.status) state.lastStatus = String(body.status).slice(0, 120);
-        await saveAutoState(env, state);
-        return Response.json({ ok: true, state });
+        await env.RADAR_KV.put('auto:hb', JSON.stringify({
+          ts: now,
+          status: body.status ? String(body.status).slice(0, 120) : '',
+        }));
+        return Response.json({ ok: true, ts: now });
       }
+
+      const state = await loadAutoState(env);
+      state.lastHeartbeat = now;
+      await env.RADAR_KV.put('auto:hb', JSON.stringify({ ts: now }));
 
       if (body.type === 'sent') {
         state.sentToday = (state.sentToday || 0) + 1;
