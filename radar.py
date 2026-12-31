@@ -32,11 +32,6 @@ DEFAULT_CHANNELS = [
     'designer_ru',
     'webdesign_jobs',
     'free_Design1',
-    'freelancetg_web',
-    'freelancetg_bots',
-    'freelancetg_dev',
-    'freelancetg_design',
-    'kwork_birzha',
     'itjobs_nocode',
     'vibe_coding_jobs',
     'FreeWorkFeed',
@@ -142,7 +137,7 @@ NICHE_LABELS = {
 
 def classify_niche(text: str, source: str) -> tuple[str, list[str]]:
     tags = []
-    if source in ('@job_for_bots', '@freelancetg_bots'):
+    if source == '@job_for_bots':
         tags.append('bot')
     elif source == '@tilda_profi':
         tags.append('site')
@@ -408,6 +403,7 @@ def parse_workink() -> list[dict]:
     return out
 
 def save_orders_feed(scanned_items: list[dict], channels: list[str], removed_ids: set[str]):
+    allowed_sources = {f'@{c.lower()}' for c in channels} | {'codelance', 'workink'}
     existing = {}
     if ORDERS_OUT.exists():
         try:
@@ -415,6 +411,8 @@ def save_orders_feed(scanned_items: list[dict], channels: list[str], removed_ids
             for o in old.get('orders', []):
                 oid = o.get('id')
                 if not oid or oid in removed_ids:
+                    continue
+                if str(o.get('source', '')).lower() not in allowed_sources:
                     continue
                 if not qualifies(o.get('text', ''), dt_str=o.get('date', '')):
                     continue

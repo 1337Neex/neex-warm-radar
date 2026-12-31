@@ -7,11 +7,6 @@ job_for_bots
 designer_ru
 webdesign_jobs
 free_Design1
-freelancetg_web
-freelancetg_bots
-freelancetg_dev
-freelancetg_design
-kwork_birzha
 itjobs_nocode
 vibe_coding_jobs
 FreeWorkFeed
