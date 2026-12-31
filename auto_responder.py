@@ -54,13 +54,18 @@ DEFAULT_CHATS = [
     'freelance_taverna',
 ]
 
-# Extra strict seller-promo filter for open freelance chats
+# Extra strict seller-promo filter for open freelance chats & channels
 CHAT_SELLER_RE = re.compile(
     r'(?:портфолио\s*[:—-]|мои\s+работы|сделаю\s+(?:вам\s+)?(?:сайт|лендинг|бота|дизайн)|'
     r'беру\s+заказы|свобод(?:ен|на)\s+(?:для|к)\s+заказ|прайс\s*[:—-]|'
     r'опыт\s+работы\s+\d|пишу\s+(?:на\s+)?python|верстаю\s+сайты|'
     r'занимаюсь\s+разработкой|оказываю\s+услуги|выполняю\s+заказы|'
-    r'готова?\s+взять\s+(?:в\s+работу|проект)|ищу\s+клиентов|ищу\s+заказы|#резюме|#услуги)',
+    r'готова?\s+взять\s+(?:в\s+работу|проект)|возьму\s+(?:в\s+работу|ваш\s+проект|проекты)|'
+    r'открыт[ао]?\s+к\s+(?:заказам|проектам|сотрудничеству)|'
+    r'ищу\s+клиентов|ищу\s+заказы|ищу\s+подработку|'
+    r'если\s+вам\s+нуж(?:ен|на|ны|но)|помогу\s+(?:вам\s+)?(?:сделать|создать|настроить|запустить|разработать|автоматизировать|с\s+)|'
+    r'мои\s+услуги|что\s+я\s+умею|чем\s+могу\s+помочь|чем\s+я\s+помогаю|'
+    r'#помогу\b|#предлагаю\b|#резюме\b|#услуги\b|#техспец\b|#исполнитель\b|#ищуработу\b|#ищузаказы\b)',
     re.I
 )
 CHAT_BUYER_STRONG_RE = re.compile(
@@ -90,7 +95,7 @@ AUTO_SKIP_RE = re.compile(
     r'опыт\s+(?:работы\s+)?от\s+[2-9]\s*(?:лет|год)|senior|тимлид|team\s*lead|'
     r'тестовое\s+задание|инфобуст|платн(?:ой|ая|ую)\s+подписк|инфографик|'
     r'помощник\s+дизайнера|диспетчер|оператор\s+(?:колл|поддержк|сервиса)|'
-    r'битрикс24|bitrix24|\b1с\b|wildberries|ozon|lamoda|маркетплейс|\bwb\b|\bвб\b|я\s+с\s+вакансией)',
+    r'битрикс24|bitrix24|getcourse|геткурс|\b1с\b|wildberries|ozon|lamoda|маркетплейс|\bwb\b|\bвб\b|я\s+с\s+вакансией)',
     re.I
 )
 BAD_HANDLE_FRAGMENTS = (
@@ -238,8 +243,8 @@ def build_human_reply(profile: dict, order: dict) -> str:
     ny = new_year_phrase_msk()
     ny_part = f' {ny}' if ny else ''
 
-    # Only quote title if it actually describes a real technical task (not a filler line)
-    good_title = len(title) >= 18 and bool(radar.TARGET_RE.search(title))
+    # Only quote title if it actually describes a real technical task (not a filler line or hashtag soup)
+    good_title = len(title) >= 18 and '#' not in title and bool(radar.TARGET_RE.search(title))
     if good_title:
         greetings = [
             f'Здравствуйте!{ny_part} Увидел ваш запрос («{title}»).',
@@ -322,7 +327,7 @@ def scan_fresh_candidates(enabled_niches: set[str], replied: dict) -> list[dict]
                 if age_m > MAX_ORDER_AGE_MIN:
                     continue
                 full_txt = f"{item.get('title', '')}\n{item.get('text', '')}"
-                if AUTO_SKIP_RE.search(full_txt):
+                if AUTO_SKIP_RE.search(full_txt) or CHAT_SELLER_RE.search(full_txt):
                     continue
                 tags = set(item.get('tags') or [item.get('niche', 'dev')])
                 if enabled_niches and not (tags & enabled_niches):
@@ -384,9 +389,7 @@ async def scan_public_chats(
                 oid = f'tgchat:{ch}/{msg.id}'
                 if oid in replied['orders']:
                     continue
-                if CHAT_BAIT_RE.search(text):
-                    continue
-                if CHAT_SELLER_RE.search(text) and not CHAT_BUYER_STRONG_RE.search(text):
+                if CHAT_BAIT_RE.search(text) or CHAT_SELLER_RE.search(text):
                     continue
                 if not CHAT_BUYER_STRONG_RE.search(text):
                     continue
