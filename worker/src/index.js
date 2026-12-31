@@ -193,9 +193,21 @@ function filterOrders(orders, niche, mode) {
   return list;
 }
 
+function newYearPhraseMsk() {
+  // Moscow time (UTC+3): Dec 31 -> С наступающим, Jan 1..7 -> С Новым годом, auto-off from Jan 8
+  const d = new Date(Date.now() + 3 * 3600 * 1000);
+  const m = d.getUTCMonth() + 1;
+  const day = d.getUTCDate();
+  if (m === 12 && day === 31) return 'С наступающим Новым годом!';
+  if (m === 1 && day >= 1 && day <= 7) return 'С Новым годом!';
+  return '';
+}
+
 function buildQuickDmText(profile, order) {
   const first = (profile.name || 'Вячеслав').split(/[·\s]/)[0].trim();
   const niche = order.niche || 'dev';
+  const ny = newYearPhraseMsk();
+  const nyPart = ny ? ` ${ny}` : '';
   const intro = {
     site: 'делаю сайты и лендинги под ключ (адаптив под телефон и ПК, быстрая загрузка).',
     bot: 'разрабатываю Telegram-ботов и Mini Apps под ключ (Python, API, админки, оплаты).',
@@ -203,7 +215,7 @@ function buildQuickDmText(profile, order) {
     design: 'делаю дизайн и сразу собираю рабочую вёрстку под телефон и ПК.',
   }[niche] || 'занимаюсь разработкой сайтов и Telegram-ботов под ключ.';
   const parts = [
-    `Здравствуйте! Увидел ваш запрос («${String(order.title || '').slice(0, 65)}»).`,
+    `Здравствуйте!${nyPart} Увидел ваш запрос («${String(order.title || '').slice(0, 65)}»).`,
     `Я ${first}, ${intro}`,
   ];
   if (profile.demo && (niche === 'site' || niche === 'design' || niche === 'dev')) {
@@ -420,8 +432,10 @@ function buildTemplate(profile, niche) {
     all: 'занимаюсь разработкой сайтов, Telegram-ботов и ИИ-инструментов.',
   }[niche] || 'занимаюсь разработкой сайтов и ботов.';
 
+  const ny = newYearPhraseMsk();
+  const nyPart = ny ? ` ${ny}` : '';
   const lines = [
-    `Здравствуйте! Увидел ваш запрос.`,
+    `Здравствуйте!${nyPart} Увидел ваш запрос.`,
     '',
     `Я ${first}, ${intro} ${profile.note || ''}`.trim(),
   ];

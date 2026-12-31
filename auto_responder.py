@@ -198,6 +198,16 @@ def pick_best_handle(contacts: list[str], source: str) -> str:
     return ''
 
 
+def new_year_phrase_msk() -> str:
+    # Moscow time (UTC+3): Dec 31 -> "С наступающим", Jan 1..7 -> "С Новым годом", auto-off from Jan 8
+    msk = datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(hours=3)
+    if msk.month == 12 and msk.day == 31:
+        return 'С наступающим Новым годом!'
+    if msk.month == 1 and 1 <= msk.day <= 7:
+        return random.choice(['С Новым годом!', 'С наступившим Новым годом!'])
+    return ''
+
+
 def build_human_reply(profile: dict, order: dict) -> str:
     first = (profile.get('name') or 'Вячеслав').split('·')[0].split()[0].strip() or 'Вячеслав'
     demo = (profile.get('demo') or '').strip()
@@ -206,10 +216,13 @@ def build_human_reply(profile: dict, order: dict) -> str:
     if len(title) > 70:
         title = title[:67].rstrip(' ,.:;-') + '…'
 
+    ny = new_year_phrase_msk()
+    ny_part = f' {ny}' if ny else ''
+
     greetings = [
-        f'Здравствуйте! Увидел ваш запрос («{title}»).',
-        f'Добрый день! Заинтересовала задача: «{title}».',
-        f'Здравствуйте! Откликаюсь по вашему посту («{title}»).',
+        f'Здравствуйте!{ny_part} Увидел ваш запрос («{title}»).',
+        f'Добрый день!{ny_part} Заинтересовала задача: «{title}».',
+        f'Здравствуйте!{ny_part} Откликаюсь по вашему посту («{title}»).',
     ]
 
     if niche == 'bot':
