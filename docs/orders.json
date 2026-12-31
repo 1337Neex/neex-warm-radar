@@ -1,5 +1,5 @@
 {
-  "updatedAt": "2026-12-31T16:20:13.316746+00:00",
+  "updatedAt": "2026-12-31T21:59:40.795371+00:00",
   "sources": [
     "@zakaz_design",
     "@program_job",
@@ -29,8 +29,26 @@
     "CodeLance",
     "WorkInk"
   ],
-  "total": 51,
+  "total": 52,
   "orders": [
+    {
+      "id": "tg:free_Design1/5923",
+      "source": "@free_Design1",
+      "url": "https://t.me/free_Design1/5923",
+      "date": "2026-12-31T16:20:39+00:00",
+      "text": "Нужен дизайнер, нужно сделать сайт под поздравительную НГ открытку срочно. Плачу 5к. Пишите в лс.\n\n@nskjkjjksdf123a\n\nИсточник сообщения — https://t.me/free_Design1\n\nБот с кучей заказов",
+      "contacts": [
+        "@nskjkjjksdf123a"
+      ],
+      "niche": "site",
+      "tags": [
+        "site",
+        "design"
+      ],
+      "title": "Нужен дизайнер, нужно сделать сайт под поздравительную НГ открытку срочно. Плачу 5к. Пишите в лс.",
+      "budget": "",
+      "budgetRub": 0
+    },
     {
       "id": "tg:program_job/7509",
       "source": "@program_job",
